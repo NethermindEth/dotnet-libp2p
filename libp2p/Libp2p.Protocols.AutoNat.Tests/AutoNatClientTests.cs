@@ -1,0 +1,396 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: MIT
+
+using System.Collections.ObjectModel;
+using System.Diagnostics;
+using Multiformats.Address;
+using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Exceptions;
+using Nethermind.Libp2p.Core.TestsBase;
+using Nethermind.Libp2p.Protocols.AutoNat.Dto;
+using NSubstitute;
+using NUnit.Framework;
+using ResponseStatus = Nethermind.Libp2p.Protocols.AutoNat.Dto.DialResponse.Types.ResponseStatus;
+
+namespace Nethermind.Libp2p.Protocols.AutoNat.Tests;
+
+[TestFixture]
+[Parallelizable(ParallelScope.All)]
+public class AutoNatClientTests
+{
+    private const string PublicAddress = "/ip4/8.8.8.8/tcp/4001";
+    private const string OtherPublicAddress = "/ip4/1.1.1.1/tcp/4001";
+    private static readonly PeerId Self = TestPeers.PeerId(1);
+
+    [TestCase(DialStatus.Ok)]
+    [TestCase(DialStatus.EDialBackError)]
+    public async Task AddressIsPublicOnceTwoServersDialItBack(DialStatus reported)
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        List<AddressReachability> changes = [];
+        client.ReachabilityChanged += changes.Add;
+
+        AutoNatProbeResult? first = await client.ProbeAsync(Server(2, peer, reported));
+        Reachability afterFirst = client.Addresses.Single().Reachability;
+        await client.ProbeAsync(Server(3, peer, reported));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(first, Is.EqualTo(new AutoNatProbeResult(Listen(PublicAddress), TestPeers.PeerId(2), Reachability.Public)));
+            Assert.That(afterFirst, Is.EqualTo(Reachability.Unknown));
+            Assert.That(changes.Select(c => (c.Address, c.Reachability, c.Results.Count)), Is.EqualTo(new[] { (Listen(PublicAddress), Reachability.Public, 2) }));
+        }
+    }
+
+    [Test]
+    public async Task AddressIsPrivateOnceTwoServersFailToDialIt()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+
+        await client.ProbeAsync(Server(2, peer, DialStatus.EDialError));
+        AutoNatProbeResult? second = await client.ProbeAsync(Server(3, peer, DialStatus.EDialError));
+
+        Assert.That(second?.Reachability, Is.EqualTo(Reachability.Private));
+        Assert.That(client.Addresses.Single().Reachability, Is.EqualTo(Reachability.Private));
+    }
+
+    [Test]
+    public async Task DecisionUsesTheLatestResultOfEachOfTheLastFiveServers()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        Reachability Decision() => client.Addresses.Single().Reachability;
+
+        for (int i = 0; i < 3; i++) await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
+        Reachability oneServer = Decision();
+        await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        Reachability twoServers = Decision();
+        await client.ProbeAsync(Server(4, peer, DialStatus.EDialError));
+        Reachability dissent = Decision();
+        await client.ProbeAsync(Server(2, peer, DialStatus.EDialError));
+        Reachability changedAnswer = Decision();
+        for (int i = 5; i < 9; i++) await client.ProbeAsync(Server(i, peer, DialStatus.EDialError));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(oneServer, Is.EqualTo(Reachability.Unknown));
+            Assert.That(twoServers, Is.EqualTo(Reachability.Public));
+            Assert.That(dissent, Is.EqualTo(Reachability.Unknown));
+            Assert.That(changedAnswer, Is.EqualTo(Reachability.Unknown));
+            Assert.That(client.Addresses.Single().Results.Select(r => r.Server), Is.EqualTo(new[] { 2, 5, 6, 7, 8 }.Select(TestPeers.PeerId)));
+            Assert.That(Decision(), Is.EqualTo(Reachability.Private));
+        }
+    }
+
+    [TestCase(ResponseStatus.ERequestRejected, DialStatus.Unused)]
+    [TestCase(ResponseStatus.EDialRefused, DialStatus.Unused)]
+    [TestCase(ResponseStatus.EInternalError, DialStatus.Unused)]
+    [TestCase((ResponseStatus)150, DialStatus.EDialError)]
+    [TestCase(ResponseStatus.Ok, DialStatus.Unused)]
+    [TestCase(ResponseStatus.Ok, (DialStatus)150)]
+    public async Task AnswerWithoutAVerdictIsIgnored(ResponseStatus status, DialStatus dialStatus)
+    {
+        (_, AutoNatClient client) = Client([PublicAddress]);
+
+        AutoNatProbeResult? result = await client.ProbeAsync(Reply(new Message { DialResponse = new DialResponse { Status = status, DialStatus = dialStatus } }));
+
+        Assert.That(result, Is.Null);
+        Assert.That(client.Addresses.Single().Results, Is.Empty);
+    }
+
+    [Test]
+    public async Task ReportedDialBackWithoutThisProbesNonceIsIgnored()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        FakeServer silent = Server(2, peer, DialStatus.Ok);
+        silent.DialBack = (_, _) => Task.CompletedTask;
+        FakeServer wrongNonce = Server(3, peer, DialStatus.Ok);
+        wrongNonce.DialBack = (nonce, addr) => DeliverAsync(peer, nonce + 1, addr);
+        FakeServer otherTransport = Server(4, peer, DialStatus.Ok);
+        otherTransport.DialBack = (nonce, _) => DeliverAsync(peer, nonce, "/ip4/8.8.8.8/udp/4001/quic-v1");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await client.ProbeAsync(silent), Is.Null);
+            Assert.That(await client.ProbeAsync(wrongNonce), Is.Null);
+            Assert.That(await client.ProbeAsync(otherTransport), Is.Null);
+            Assert.That(client.Addresses.Single().Results, Is.Empty);
+        }
+    }
+
+    [Test]
+    public async Task PaysDialDataWhenTheServerSeesAnotherIp()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+
+        AutoNatProbeResult? result = await client.ProbeAsync(Server(2, peer, DialStatus.Ok, observed: OtherPublicAddress));
+
+        Assert.That(result?.Reachability, Is.EqualTo(Reachability.Public));
+    }
+
+    [TestCase(0u, 100_001ul)]
+    [TestCase(1u, 30_000ul)]
+    public void RefusesDialDataItShouldNotPay(uint index, ulong bytes)
+    {
+        (_, AutoNatClient client) = Client([PublicAddress]);
+
+        Assert.That(async () => await client.ProbeAsync(Reply(new Message { DialDataRequest = new DialDataRequest { AddrIdx = index, NumBytes = bytes } })),
+            Throws.InstanceOf<InvalidDataException>());
+        Assert.That(client.Addresses.Single().Results, Is.Empty);
+    }
+
+    [Test]
+    public void RejectsAResponseOfAnotherType()
+    {
+        (_, AutoNatClient client) = Client([PublicAddress]);
+
+        Assert.That(async () => await client.ProbeAsync(Reply(new Message { DialRequest = new DialRequest() })), Throws.InstanceOf<InvalidDataException>());
+    }
+
+    [Test]
+    public void RejectsAVerdictForAnAddressItDidNotSend()
+    {
+        (_, AutoNatClient client) = Client([PublicAddress]);
+        Message response = new() { DialResponse = new DialResponse { Status = ResponseStatus.Ok, AddrIdx = 1, DialStatus = DialStatus.EDialError } };
+
+        Assert.That(async () => await client.ProbeAsync(Reply(response)), Throws.InstanceOf<InvalidDataException>());
+        Assert.That(client.Addresses.Single().Results, Is.Empty);
+    }
+
+    [Test]
+    public async Task CancellationEndsTheProbeAndForgetsItsNonce()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        TaskCompletionSource<ulong> requested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using CancellationTokenSource cancellation = new();
+
+        Task<AutoNatProbeResult?> probe = client.ProbeAsync(new FakeServer(TestPeers.PeerId(2),
+            async channel => requested.SetResult((await channel.ReadPrefixedProtobufAsync(Message.Parser)).DialRequest.Nonce)), cancellation.Token);
+        ulong nonce = await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await cancellation.CancelAsync();
+
+        Assert.That(async () => await probe, Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(await DeliverAsync(peer, nonce, PublicAddress), Is.False);
+    }
+
+    [Test]
+    public async Task SilentServerTimesOut()
+    {
+        ManualTimeProvider clock = new();
+        (_, AutoNatClient client) = Client([PublicAddress], clock);
+        TaskCompletionSource requested = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        Task<AutoNatProbeResult?> probe = client.ProbeAsync(new FakeServer(TestPeers.PeerId(2), async channel =>
+        {
+            await channel.ReadPrefixedProtobufAsync(Message.Parser);
+            requested.SetResult();
+        }));
+        await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        clock.Advance(TimeSpan.FromSeconds(15));
+
+        Assert.That(async () => await probe.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+    }
+
+    [Test]
+    public async Task ProbesOnlyDirectPublicListenAddresses_InTurn_WithoutPeerId()
+    {
+        (_, AutoNatClient client) = Client([
+            "/ip4/192.168.1.5/tcp/4001", "/ip4/0.0.0.0/tcp/4001", "/dns4/example.com/tcp/4001",
+            $"{OtherPublicAddress}/p2p/{TestPeers.PeerId(9)}/p2p-circuit", PublicAddress, OtherPublicAddress]);
+        List<string[]> requests = [];
+        FakeServer recording = new(TestPeers.PeerId(3), async channel =>
+        {
+            Message request = await channel.ReadPrefixedProtobufAsync(Message.Parser);
+            requests.Add([.. request.DialRequest.Addrs.Select(a => Multiaddress.Decode(a.ToByteArray()).ToString())]);
+            await channel.WriteSizeAndProtobufAsync(new Message { DialResponse = new DialResponse { Status = ResponseStatus.EDialRefused } });
+        });
+
+        for (int i = 0; i < 3; i++) await client.ProbeAsync(recording);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(client.Addresses.Select(a => a.Address), Is.EquivalentTo(new[] { Listen(PublicAddress), Listen(OtherPublicAddress) }));
+            Assert.That(requests, Is.EqualTo(new[] { new[] { PublicAddress, OtherPublicAddress }, [OtherPublicAddress, PublicAddress], [PublicAddress, OtherPublicAddress] }));
+        }
+    }
+
+    [Test]
+    public async Task ServerIsAskedFirstAboutAddressesItHasNoResultFor_ThenAddressesTakeTurns()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress, OtherPublicAddress]);
+        List<Multiaddress?> dialed = [];
+
+        for (int i = 0; i < 6; i++) dialed.Add((await client.ProbeAsync(Server(2 + i % 2, peer, DialStatus.Ok)))?.Address);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(dialed, Is.EqualTo(new[] { Listen(PublicAddress), Listen(OtherPublicAddress), Listen(OtherPublicAddress), Listen(PublicAddress), Listen(OtherPublicAddress), Listen(PublicAddress) }));
+            Assert.That(client.Addresses.Select(a => a.Reachability), Is.All.EqualTo(Reachability.Public));
+        }
+    }
+
+    [Test]
+    public async Task ReachabilityChangedIsRaisedOutsideTheClientsLock()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        List<bool> readFromAnotherThread = [];
+        client.ReachabilityChanged += _ => readFromAnotherThread.Add(Task.Run(() => client.Addresses).Wait(TimeSpan.FromSeconds(5)));
+
+        await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
+        await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        peer.ListenAddresses.Clear();
+
+        Assert.That(readFromAnotherThread, Is.EqualTo(new[] { true, true }));
+    }
+
+    [Test]
+    public async Task AddressThatStopsBeingAListenAddressIsDropped()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
+        await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        List<AddressReachability> changes = [];
+        client.ReachabilityChanged += changes.Add;
+
+        peer.ListenAddresses.Remove(Listen(PublicAddress));
+        IReadOnlyList<AddressReachability> afterRemoval = client.Addresses;
+        peer.ListenAddresses.Add(Listen(PublicAddress));
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(afterRemoval, Is.Empty);
+            Assert.That(changes.Select(c => (c.Address, c.Reachability, c.Results.Count)), Is.EqualTo(new[] { (Listen(PublicAddress), Reachability.Unknown, 0) }));
+            Assert.That(client.Addresses.Select(a => (a.Reachability, a.Results.Count)), Is.EqualTo(new[] { (Reachability.Unknown, 0) }));
+        }
+    }
+
+    [Test]
+    public async Task ResultForAnAddressRemovedDuringTheProbeIsNotRecorded()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        FakeServer server = Server(2, peer, DialStatus.Ok);
+        server.DialBack = (nonce, addr) =>
+        {
+            peer.ListenAddresses.Clear();
+            return DeliverAsync(peer, nonce, addr);
+        };
+
+        AutoNatProbeResult? result = await client.ProbeAsync(server);
+
+        Assert.That(result?.Reachability, Is.EqualTo(Reachability.Public));
+        Assert.That(client.Addresses, Is.Empty);
+    }
+
+    [Test]
+    public async Task NoCandidateAddress_DoesNotDial()
+    {
+        (_, AutoNatClient client) = Client(["/ip4/192.168.1.5/tcp/4001"]);
+
+        Assert.That(await client.ProbeAsync(new FakeServer(TestPeers.PeerId(2), _ => throw new AssertionException("dialed"))), Is.Null);
+    }
+
+    private static Multiaddress Listen(string addr) => $"{addr}/p2p/{Self}";
+
+    private static (ILocalPeer Peer, AutoNatClient Client) Client(string[] listen, TimeProvider? clock = null)
+    {
+        ILocalPeer peer = Substitute.For<ILocalPeer, IPeerServices>();
+        ObservableCollection<Multiaddress> addresses = new(listen.Select(Listen));
+        peer.ListenAddresses.Returns(addresses);
+        peer.ListenAddressesSnapshot.Returns(_ => [.. addresses]);
+        AutoNatClient client = new(peer, timeProvider: clock);
+        ((IPeerServices)peer).GetPeerService<AutoNatClient>().Returns(client);
+        return (peer, client);
+    }
+
+    /// <summary>A server answering any request with <paramref name="message"/>.</summary>
+    private static FakeServer Reply(Message message) => new(TestPeers.PeerId(2), async channel =>
+    {
+        await channel.ReadPrefixedProtobufAsync(Message.Parser);
+        await channel.WriteSizeAndProtobufAsync(message);
+    });
+
+    /// <summary>
+    /// The real server, whose dial back reports <paramref name="status"/> after handing the nonce to the client's
+    /// dial-back handler, unless the status is a dial error or <see cref="FakeServer.DialBack"/> is replaced.
+    /// </summary>
+    private static FakeServer Server(int id, ILocalPeer client, DialStatus status, string observed = PublicAddress, AutoNatV2ServerSettings? settings = null)
+    {
+        IAutoNatDialBack dialBack = Substitute.For<IAutoNatDialBack>();
+        AutoNatV2ServerProtocol server = new(dialBack, settings ?? new AutoNatV2ServerSettings { MaxDialDataDelay = TimeSpan.Zero });
+        ISessionContext context = Substitute.For<ISessionContext>();
+        context.State.Returns(new State { RemoteAddress = $"{observed}/p2p/{Self}" });
+        FakeServer fake = new(TestPeers.PeerId(id), channel => server.ListenAsync(channel, context))
+        {
+            DialBack = (nonce, addr) => DeliverAsync(client, nonce, addr),
+        };
+        dialBack.CanDial(Arg.Any<Multiaddress>()).Returns(true);
+        dialBack.DialBackAsync(default!, default!, default, default).ReturnsForAnyArgs(async call =>
+        {
+            if (status != DialStatus.EDialError) await fake.DialBack(call.ArgAt<ulong>(2), call.ArgAt<Multiaddress>(1));
+            return status;
+        });
+        return fake;
+    }
+
+    /// <summary>Sends <paramref name="nonce"/> to the client's dial-back handler, as a server's dialer would over a connection to <paramref name="local"/>.</summary>
+    private static async Task<bool> DeliverAsync(ILocalPeer client, ulong nonce, Multiaddress local)
+    {
+        TestChannel channel = new();
+        ISessionContext context = Substitute.For<ISessionContext>();
+        context.Peer.Returns(client);
+        context.State.Returns(new State { LocalAddress = local });
+        Task listen = ServeAndCloseAsync(channel, c => new AutoNatV2DialBackProtocol().ListenAsync(c, context));
+        try
+        {
+            return await new AutoNatV2DialBackProtocol().DialAsync(channel.Reverse(), Substitute.For<ISessionContext>(), nonce);
+        }
+        catch (ChannelClosedException)
+        {
+            return false;
+        }
+        finally
+        {
+            await listen.ContinueWith(_ => { });
+        }
+    }
+
+    // End the stream when the handler returns, as the peer does, so the other side fails instead of hanging.
+    private static async Task ServeAndCloseAsync(TestChannel channel, Func<IChannel, Task> serve)
+    {
+        try
+        {
+            await serve(channel);
+        }
+        catch
+        {
+            await channel.AbortAsync();
+            throw;
+        }
+        await channel.CloseReadAsync();
+    }
+
+    /// <summary>A session whose dial-request streams are served in memory.</summary>
+    private sealed class FakeServer(PeerId id, Func<IChannel, Task> serve) : ISession
+    {
+        public Func<ulong, Multiaddress, Task> DialBack { get; set; } = (_, _) => Task.CompletedTask;
+        public Multiaddress RemoteAddress { get; } = $"/p2p/{id}";
+        public Activity? Activity => null;
+
+        public Task DialAsync<TProtocol>(CancellationToken token = default) where TProtocol : ISessionProtocol => throw new NotSupportedException();
+
+        public Task<TResponse> DialAsync<TProtocol, TRequest, TResponse>(TRequest request, CancellationToken token = default) where TProtocol : ISessionProtocol<TRequest, TResponse>
+            => throw new NotSupportedException();
+
+        // Like a session: the protocol gets the call's token, and cancelling it ends the call and resets the stream.
+        public async Task<TResponse> DialAsync<TRequest, TResponse>(ISessionProtocol<TRequest, TResponse> protocol, TRequest request, CancellationToken token = default)
+        {
+            TestChannel channel = new();
+            ISessionContext context = Substitute.For<ISessionContext>();
+            context.UpgradeOptions.Returns(new UpgradeOptions { CancellationToken = token });
+            _ = ServeAndCloseAsync(channel, serve);
+            using CancellationTokenRegistration reset = token.Register(() => _ = channel.AbortAsync());
+            return await protocol.DialAsync(channel.Reverse(), context, request).WaitAsync(token);
+        }
+
+        public Task DisconnectAsync() => Task.CompletedTask;
+    }
+}
