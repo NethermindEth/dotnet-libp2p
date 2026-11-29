@@ -48,7 +48,7 @@ public class LivenessProbeContentionTests
 
     /// <summary>
     /// Waiting for a held stream is bounded by its own allowance, so it cannot consume the budget the
-    /// round trip needs. Callers add that allowance to their deadline, which keeps an uncontended
+    /// round trip needs. Callers add that allowance to their deadline, which keeps an not contended
     /// check inside the operation timeout.
     /// </summary>
     [Test]
