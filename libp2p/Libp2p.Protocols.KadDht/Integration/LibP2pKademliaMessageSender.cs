@@ -67,7 +67,12 @@ public class LibP2pKademliaMessageSender : IDhtMessageSender
         _logger?.LogDebug("Checking liveness of {NodeId}", receiver.PeerId);
 
         using CancellationTokenSource operation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        operation.CancelAfter(_operationTimeout + LivenessProbe.ContentionAllowance);
+        // An infinite timeout means no deadline, and adding the allowance to it would wrap the
+        // sentinel into a two-second one. The contention wait keeps its own timer either way.
+        if (_operationTimeout != Timeout.InfiniteTimeSpan)
+        {
+            operation.CancelAfter(_operationTimeout + LivenessProbe.ContentionAllowance);
+        }
 
         try
         {

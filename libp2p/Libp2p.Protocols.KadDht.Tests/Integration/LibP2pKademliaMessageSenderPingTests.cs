@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
+using Libp2p.Protocols.KadDht;
 using Libp2p.Protocols.KadDht.Integration;
 using Libp2p.Protocols.KadDht.Kademlia;
 using Multiformats.Address;
@@ -189,4 +190,23 @@ public class LibP2pKademliaMessageSenderPingTests
         Assert.That(probes, Is.EqualTo(2));
     }
 
+
+    /// <summary>
+    /// An infinite operation timeout means no deadline. Adding the contention allowance to the
+    /// sentinel would turn it into a two-second one and disconnect a peer that was answering.
+    /// </summary>
+    [Test]
+    public async Task Ping_WithAnInfiniteTimeout_IsNotGivenADeadline()
+    {
+        // Longer than the contention allowance, which is what the sentinel would wrap into.
+        TimeSpan slowPong = LivenessProbe.ContentionAllowance + TimeSpan.FromMilliseconds(500);
+        _session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>())
+            .Returns(async call => await Task.Delay(slowPong, call.Arg<CancellationToken>()));
+        var sender = new LibP2pKademliaMessageSender(_localPeer, operationTimeout: Timeout.InfiniteTimeSpan);
+
+        bool alive = await sender.Ping(_node, CancellationToken.None).WaitAsync(TestTimeout);
+
+        Assert.That(alive, Is.True);
+        await _session.DidNotReceive().DisconnectAsync();
+    }
 }
