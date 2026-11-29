@@ -27,7 +27,12 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
     /// otherwise two local peers dialing one server would contend for a single allowance. Entries
     /// are removed when the allowance is disposed, so the table holds only what is running.
     /// </summary>
-    private readonly ConcurrentDictionary<(ILocalPeer Local, PeerId Remote), byte> _dialing = new();
+    /// <remarks>
+    /// Static, because the rule is one stream per peer on the wire, not one per handler object. An
+    /// application holding its own instance and using the instance-dial overload must contend for
+    /// the same allowance, so the key carries the protocol id rather than the instance.
+    /// </remarks>
+    private static readonly ConcurrentDictionary<(string Protocol, ILocalPeer Local, PeerId Remote), byte> _dialing = new();
 
     public PingProtocol(ILoggerFactory? loggerFactory = null)
     {
@@ -45,7 +50,7 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
         ArgumentNullException.ThrowIfNull(local);
         if (remote is null) return Allowance.Unscoped;
 
-        (ILocalPeer, PeerId) key = (local, remote);
+        (string, ILocalPeer, PeerId) key = (Id, local, remote);
         return _dialing.TryAdd(key, 0) ? new Allowance(_dialing, key) : null;
     }
 
@@ -60,11 +65,11 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
         /// <summary>Handed out when there is no identity to scope the allowance to.</summary>
         internal static readonly IDisposable Unscoped = new Allowance(null, default);
 
-        private readonly ConcurrentDictionary<(ILocalPeer, PeerId), byte>? _dialing;
-        private readonly (ILocalPeer, PeerId) _key;
+        private readonly ConcurrentDictionary<(string, ILocalPeer, PeerId), byte>? _dialing;
+        private readonly (string, ILocalPeer, PeerId) _key;
         private int _released;
 
-        internal Allowance(ConcurrentDictionary<(ILocalPeer, PeerId), byte>? dialing, (ILocalPeer, PeerId) key)
+        internal Allowance(ConcurrentDictionary<(string, ILocalPeer, PeerId), byte>? dialing, (string, ILocalPeer, PeerId) key)
         {
             _dialing = dialing;
             _key = key;

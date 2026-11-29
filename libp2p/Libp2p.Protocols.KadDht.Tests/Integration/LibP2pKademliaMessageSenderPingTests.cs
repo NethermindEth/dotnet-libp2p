@@ -71,59 +71,61 @@ public class LibP2pKademliaMessageSenderPingTests
     }
 
     /// <summary>
-    /// The ping protocol keeps one outbound stream per peer, so overlapping checks must share the
-    /// probe already running. The loser's refusal would otherwise reach the health tracker as a
-    /// failed request and evict a peer that is answering (#250).
+    /// Overlapping checks each make their own round trip. Sharing one answer would tell a caller
+    /// about a dial it never made and a session it does not hold.
     /// </summary>
     [Test]
-    public async Task Ping_OverlappingChecks_ShareOneProbeAndItsAnswer()
+    public async Task Ping_OverlappingChecks_EachSendTheirOwnPing()
     {
+        int pings = 0;
         TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        int probes = 0;
-        _session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>()).Returns(_ =>
+        TaskCompletionSource firstReached = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        _session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>()).Returns(async _ =>
         {
-            Interlocked.Increment(ref probes);
-            reached.TrySetResult();
-            return release.Task;
+            if (Interlocked.Increment(ref pings) == 1) { firstReached.TrySetResult(); await release.Task; }
         });
         var sender = new LibP2pKademliaMessageSender(_localPeer, operationTimeout: TimeSpan.FromSeconds(30));
 
         Task<bool> first = sender.Ping(_node, CancellationToken.None);
-        await reached.Task.WaitAsync(TestTimeout);
+        await firstReached.Task.WaitAsync(TestTimeout);
         Task<bool> second = sender.Ping(_node, CancellationToken.None);
         release.TrySetResult();
 
-        Assert.That(await first.WaitAsync(TestTimeout), Is.True);
-        Assert.That(await second.WaitAsync(TestTimeout), Is.True);
-        Assert.That(probes, Is.EqualTo(1), "The second check must join the running probe, not open a stream.");
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await first.WaitAsync(TestTimeout), Is.True);
+            Assert.That(await second.WaitAsync(TestTimeout), Is.True);
+        }
+        Assert.That(pings, Is.EqualTo(2), "Each caller must get an answer from a ping it made.");
         await _session.DidNotReceive().DisconnectAsync();
     }
 
-    /// <summary>One caller giving up must not end a probe the others are still waiting on.</summary>
+    /// <summary>One caller giving up must end its own work and leave another caller's alone.</summary>
     [Test]
-    public async Task Ping_CallerCancelsWhileAnotherWaits_LeavesTheSharedProbeRunning()
+    public async Task Ping_OneCallerCancels_DoesNotAffectAnother()
     {
-        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        _session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>()).Returns(_ =>
+        TaskCompletionSource release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        int started = 0;
+        _session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>()).Returns(async call =>
         {
-            reached.TrySetResult();
-            return release.Task;
+            if (Interlocked.Increment(ref started) == 1)
+            {
+                reached.TrySetResult();
+                await release.Task.WaitAsync(call.Arg<CancellationToken>());
+            }
         });
         var sender = new LibP2pKademliaMessageSender(_localPeer, operationTimeout: TimeSpan.FromSeconds(30));
         using CancellationTokenSource giveUp = new();
 
         Task<bool> abandoned = sender.Ping(_node, giveUp.Token);
         await reached.Task.WaitAsync(TestTimeout);
-        Task<bool> waiting = sender.Ping(_node, CancellationToken.None);
-        giveUp.Cancel();
+        await giveUp.CancelAsync();
 
-        Assert.That(async () => await abandoned.WaitAsync(TestTimeout), Throws.InstanceOf<OperationCanceledException>());
-        Assert.That(waiting.IsCompleted, Is.False, "The shared probe outlives the caller that left.");
-
+        Assert.CatchAsync<OperationCanceledException>(async () => await abandoned.WaitAsync(TestTimeout));
         release.TrySetResult();
-        Assert.That(await waiting.WaitAsync(TestTimeout), Is.True);
+        Assert.That(await sender.Ping(_node, CancellationToken.None).WaitAsync(TestTimeout), Is.True,
+            "A later caller is unaffected by the one that gave up.");
     }
 
     /// <summary>

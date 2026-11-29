@@ -21,8 +21,6 @@ public class LibP2pKademliaMessageSender : IDhtMessageSender
     private readonly TimeSpan _operationTimeout;
     private readonly Action<DhtNode>? _onPeerDiscovered;
     private readonly Action<DhtNode>? _onPingResponse;
-    /// <summary>Liveness checks in flight, one per peer, so overlapping checks share an answer.</summary>
-    private readonly ConcurrentDictionary<PeerId, Task<bool>> _livenessProbes = new();
 
     public LibP2pKademliaMessageSender(
         ILocalPeer localPeer,
@@ -55,33 +53,34 @@ public class LibP2pKademliaMessageSender : IDhtMessageSender
     /// Checks whether <paramref name="receiver"/> answers a ping.
     /// </summary>
     /// <remarks>
-    /// The ping protocol keeps one outbound stream per peer, so overlapping checks for the same peer
-    /// share the probe that is already running instead of racing it. Without that, the loser's refusal
-    /// would reach the health tracker as a failed request and evict a peer that is answering: the
-    /// tracker removes a node whose refresh is still pending, both when the probe reports false and
-    /// when it throws. Sharing the answer also keeps one caller's cancellation from ending a probe the
-    /// others are still waiting on, so the probe runs on the operation timeout alone.
+    /// One deadline covers the dial and the ping, plus a bounded allowance for waiting out a ping
+    /// another caller holds, since the protocol keeps one outbound ping stream per peer. Each call
+    /// dials its own address list and makes its own round trip: sharing an answer between callers
+    /// means the joiner is told about a dial it did not make and a session it does not hold.
     /// </remarks>
     public async Task<bool> Ping(DhtNode receiver, CancellationToken token = default)
     {
         // A misconfigured stack is a setup error, not a dead peer, so it is thrown rather than reported as false.
         LivenessProbe.EnsureSupported(_localPeer);
-        // A probe outlives the caller that started it, so a caller that has already given up must not
-        // start one: it would dial, and on timeout disconnect the session, for nobody.
         token.ThrowIfCancellationRequested();
 
         _logger?.LogDebug("Checking liveness of {NodeId}", receiver.PeerId);
 
-        // Dialled per caller, on this caller's own address list. Sharing before this point would hand
-        // a joiner the verdict of a dial that never tried its addresses, so a peer reachable at an
-        // address only the joiner knows would be reported dead.
-        ISession session;
+        using CancellationTokenSource operation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        operation.CancelAfter(_operationTimeout + LivenessProbe.ContentionAllowance);
+
         try
         {
-            using CancellationTokenSource dial = CancellationTokenSource.CreateLinkedTokenSource(token);
-            dial.CancelAfter(_operationTimeout);
+            // Kad-DHT PING is deprecated and must not be sent; probe with the ping protocol instead.
             // A successful dial alone can return a cached session without touching the wire.
-            session = await DialNodeAsync(receiver, dial.Token).ConfigureAwait(false);
+            ISession session = await DialNodeAsync(receiver, operation.Token).ConfigureAwait(false);
+            await LivenessProbe.ProbeWaitingForStreamAsync(
+                session, _operationTimeout, token, operation.Token).ConfigureAwait(false);
+
+            _logger?.LogTrace("Connection to {NodeId} is alive", receiver.PeerId);
+            // Bootstrap relies on the transport to re-admit responding bootnodes.
+            _onPingResponse?.Invoke(receiver);
+            return true;
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -90,69 +89,9 @@ public class LibP2pKademliaMessageSender : IDhtMessageSender
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(ex, "Ping to {NodeId} could not reach the peer", receiver.PeerId);
+            _logger?.LogWarning(ex, "Ping to {NodeId} failed", receiver.PeerId);
             return false;
         }
-
-        if (!await PingSharedAsync(receiver.PeerId, session, token).ConfigureAwait(false)) return false;
-
-        _logger?.LogTrace("Connection to {NodeId} is alive", receiver.PeerId);
-        // Bootstrap relies on the transport to re-admit responding bootnodes.
-        _onPingResponse?.Invoke(receiver);
-        return true;
-    }
-
-    /// <summary>
-    /// Pings over <paramref name="session"/>, sharing a ping already in flight for this peer.
-    /// </summary>
-    /// <remarks>
-    /// Only the ping is shared, because only it is contended: the protocol keeps one outbound ping
-    /// stream per peer. Kad-DHT PING is deprecated and must not be sent, so the ping protocol is what
-    /// carries the round trip.
-    /// </remarks>
-    private async Task<bool> PingSharedAsync(PeerId peerId, ISession session, CancellationToken token)
-    {
-        while (true)
-        {
-            if (_livenessProbes.TryGetValue(peerId, out Task<bool>? running))
-            {
-                _logger?.LogTrace("Joining the ping already in flight for {NodeId}", peerId);
-                return await running.WaitAsync(token).ConfigureAwait(false);
-            }
-
-            TaskCompletionSource<bool> probe = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            // Lost the race to publish; join the winner rather than open a second stream.
-            if (!_livenessProbes.TryAdd(peerId, probe.Task)) continue;
-
-            _ = RunSharedPingAsync(peerId, session, probe);
-            return await probe.Task.WaitAsync(token).ConfigureAwait(false);
-        }
-    }
-
-    /// <summary>Runs the shared ping, retires its entry, then releases the waiters.</summary>
-    private async Task RunSharedPingAsync(PeerId peerId, ISession session, TaskCompletionSource<bool> probe)
-    {
-        bool alive;
-        try
-        {
-            // No one caller owns a shared ping's lifetime, so it runs on the operation timeout. That
-            // budget covers waiting for a contended stream; the ping itself carries its own timeout.
-            using CancellationTokenSource wait = new(_operationTimeout);
-            await LivenessProbe.ProbeWaitingForStreamAsync(
-                session, _operationTimeout, CancellationToken.None, wait.Token).ConfigureAwait(false);
-            alive = true;
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning(ex, "Ping to {NodeId} failed", peerId);
-            alive = false;
-        }
-
-        // Retired before the waiters resume. Completing first leaves the finished task discoverable,
-        // and a caller returning from this ping and immediately asking again would join it and be
-        // told the peer is alive with no round trip behind the answer.
-        _livenessProbes.TryRemove(new KeyValuePair<PeerId, Task<bool>>(peerId, probe.Task));
-        probe.TrySetResult(alive);
     }
 
     public async Task<DhtNode[]?> FindNeighbours(DhtNode receiver, PublicKey target, CancellationToken token = default)

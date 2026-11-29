@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Libp2p.Protocols.KadDht;
+using System.Diagnostics;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
@@ -46,53 +47,26 @@ public class LivenessProbeContentionTests
     }
 
     /// <summary>
-    /// Waiting for a contending ping must not be charged to the round trip that follows. A holder
-    /// that runs for most of the caller's budget would otherwise leave the waiter no time to answer,
-    /// and the expiry reads as a dead peer.
+    /// Waiting for a held stream is bounded by its own allowance, so it cannot consume the budget the
+    /// round trip needs. Callers add that allowance to their deadline, which keeps an uncontended
+    /// check inside the operation timeout.
     /// </summary>
-    /// <remarks>
-    /// Driven by handoffs rather than wall-clock margins: the wait budget is cancelled while the ping
-    /// is in flight, which only a ping that carries its own deadline can survive.
-    /// </remarks>
     [Test]
-    public async Task TheRoundTripGetsItsOwnDeadlineAfterTheWait()
+    public async Task WaitingForAHeldStreamStopsAtItsOwnAllowance()
     {
-        TaskCompletionSource streamFreed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource refusedOnce = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource pingStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        TaskCompletionSource pingMayFinish = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        CancellationToken pingToken = default;
         ISession session = Substitute.For<ISession>();
-        session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>()).Returns(async call =>
-        {
-            if (!streamFreed.Task.IsCompleted)
-            {
-                refusedOnce.TrySetResult();
-                throw new ProtocolBusyException("a ping is already in flight");
-            }
+        session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>())
+            .Returns(Task.FromException(new ProtocolBusyException("held throughout")));
+        // Far longer than the contention allowance: the wait must end on the allowance, not on this.
+        using CancellationTokenSource operation = new(TimeSpan.FromSeconds(30));
 
-            pingToken = call.Arg<CancellationToken>();
-            pingStarted.TrySetResult();
-            await pingMayFinish.Task.WaitAsync(pingToken);
-        });
+        long start = Stopwatch.GetTimestamp();
+        Assert.CatchAsync<ProtocolBusyException>(async () => await LivenessProbe
+            .ProbeWaitingForStreamAsync(session, Timeout, CancellationToken.None, operation.Token));
+        TimeSpan waited = Stopwatch.GetElapsedTime(start);
 
-        using CancellationTokenSource wait = new();
-        Task probe = LivenessProbe.ProbeWaitingForStreamAsync(
-            session, Timeout, CancellationToken.None, wait.Token);
-
-        await refusedOnce.Task.WaitAsync(Timeout);
-        streamFreed.TrySetResult();
-        await pingStarted.Task.WaitAsync(Timeout);
-
-        // The caller's budget runs out mid-flight. Cancelling a linked token is synchronous, so if the
-        // ping were bound by that budget it would already be cancelled here.
-        await wait.CancelAsync();
-        Assert.That(pingToken.IsCancellationRequested, Is.False,
-            "The in-flight ping must carry its own deadline, not the caller's wait budget.");
-
-        pingMayFinish.TrySetResult();
-
-        await probe.WaitAsync(Timeout);
+        Assert.That(waited, Is.LessThan(LivenessProbe.ContentionAllowance * 3),
+            $"Waited {waited.TotalSeconds:F1}s; the allowance is {LivenessProbe.ContentionAllowance.TotalSeconds:F1}s.");
         await session.DidNotReceive().DisconnectAsync();
     }
 

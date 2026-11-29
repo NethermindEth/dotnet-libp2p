@@ -113,4 +113,36 @@ public class PingOutboundStreamLimitTests
 
         Assert.That(protocol.TryAcquireOutboundStream(local, null), Is.Not.Null);
     }
+
+    /// <summary>
+    /// The rule is one stream per peer on the wire, not one per handler object. An application that
+    /// constructs its own instance and uses the instance-dial overload must contend for the same
+    /// allowance, so the table is shared across instances.
+    /// </summary>
+    [Test]
+    public void ASeparatelyConstructedInstanceSharesTheAllowance()
+    {
+        ILocalPeer local = LocalPeer();
+
+        using IDisposable? held = new PingProtocol().TryAcquireOutboundStream(local, RemoteOne);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(held, Is.Not.Null);
+            Assert.That(new PingProtocol().TryAcquireOutboundStream(local, RemoteOne), Is.Null,
+                "A second instance must not hand out a second outbound ping for the same peer.");
+        });
+    }
+
+    /// <summary>Releasing through one instance frees the allowance for any other.</summary>
+    [Test]
+    public void ReleasingThroughOneInstanceFreesItForAnother()
+    {
+        ILocalPeer local = LocalPeer();
+        new PingProtocol().TryAcquireOutboundStream(local, RemoteTwo)!.Dispose();
+
+        using IDisposable? next = new PingProtocol().TryAcquireOutboundStream(local, RemoteTwo);
+
+        Assert.That(next, Is.Not.Null);
+    }
 }

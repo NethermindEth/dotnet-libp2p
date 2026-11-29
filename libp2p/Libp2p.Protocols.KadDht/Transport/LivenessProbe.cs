@@ -30,6 +30,13 @@ internal static class LivenessProbe
     private static readonly TimeSpan ContentionRetryDelay = TimeSpan.FromMilliseconds(50);
 
     /// <summary>
+    /// How long a probe may spend waiting for a ping another caller holds. Callers add this to their
+    /// own deadline, so waiting is a deliberate, bounded addition rather than time taken from the
+    /// round trip.
+    /// </summary>
+    public static readonly TimeSpan ContentionAllowance = TimeSpan.FromSeconds(2);
+
+    /// <summary>
     /// Pings the remote end of <paramref name="session"/>, waiting out a ping that someone else already
     /// holds for this peer.
     /// </summary>
@@ -46,28 +53,30 @@ internal static class LivenessProbe
     /// </para>
     /// </remarks>
     public static async Task ProbeWaitingForStreamAsync(ISession session, TimeSpan timeout,
-        CancellationToken callerToken, CancellationToken waitToken)
+        CancellationToken callerToken, CancellationToken operationToken)
     {
+        // Waiting has its own bound, so a held stream cannot eat the time the round trip needs, and
+        // the operation's deadline still caps the whole thing.
+        using CancellationTokenSource wait = CancellationTokenSource.CreateLinkedTokenSource(operationToken);
+        wait.CancelAfter(ContentionAllowance);
+
         while (true)
         {
             try
             {
-                // Deliberately not bounded by waitToken: each attempt gets the full timeout, so a
-                // holder that ran for most of the wait does not leave the round trip no time to
-                // answer. ProbeAsync applies the timeout itself, so the attempt is still bounded.
-                await ProbeAsync(session, timeout, callerToken).ConfigureAwait(false);
+                await ProbeAsync(session, timeout, callerToken, operationToken).ConfigureAwait(false);
                 return;
             }
             catch (ProtocolBusyException)
             {
-                // Only the waiting is charged to the caller's budget. Running out of it means the
-                // stream never freed, which is still local contention and still says nothing about
-                // the remote, so it stays distinguishable from a probe the peer actually failed.
+                // Running out of the allowance means the stream never freed. That is still local
+                // contention and still says nothing about the remote, so it stays distinguishable
+                // from a probe the peer actually failed.
                 try
                 {
-                    await Task.Delay(ContentionRetryDelay, waitToken).ConfigureAwait(false);
+                    await Task.Delay(ContentionRetryDelay, wait.Token).ConfigureAwait(false);
                 }
-                catch (OperationCanceledException) when (waitToken.IsCancellationRequested && !callerToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (wait.IsCancellationRequested && !callerToken.IsCancellationRequested)
                 {
                     throw new ProtocolBusyException(
                         "The peer's outbound ping stream stayed held for the whole wait; no ping was sent.");
