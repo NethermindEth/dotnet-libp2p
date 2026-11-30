@@ -133,14 +133,16 @@ public class ProviderRetentionIntegrationTests
             Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<ProviderRecord>(), Arg.Any<CancellationToken>());
     }
 
-    [Test]
-    public async Task Handler_RejectsProvidersWhenSenderAddressHasNoPeerId()
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Handler_RejectsProvidersWhenSenderHasNoTransportVerifiedIdentity(bool plaintextIdentityWasExchanged)
     {
-        // Without a handshake-verified public key the sender is unauthenticated, so no provider may be stored.
+        // A /p2p address is only an identity claim, and plaintext exchange does not prove key possession.
         var peer = new Identity(new byte[32]);
         var store = Substitute.For<IProviderStore>();
         using var harness = new WireHarness("direct", new KadDhtOptions(), store);
-        await harness.AnnounceFromAsync(Announcement([1], peer), Multiaddress.Decode("/ip4/127.0.0.1/tcp/4001"));
+        await harness.AnnounceFromAsync(Announcement([1], peer), Multiaddress.Decode($"/ip4/127.0.0.1/tcp/4001/p2p/{peer.PeerId}"),
+            plaintextIdentityWasExchanged ? peer.PublicKey : null);
         Assert.That(store.ReceivedCalls().Count(), Is.EqualTo(0));
     }
 
@@ -216,11 +218,12 @@ public class ProviderRetentionIntegrationTests
         }
 
         internal Task AnnounceAsync(Message message, Identity sender) =>
-            AnnounceFromAsync(message, Multiaddress.Decode($"/p2p/{sender.PeerId}"), sender.PublicKey);
+            AnnounceFromAsync(message, Multiaddress.Decode($"/p2p/{sender.PeerId}"), sender.PublicKey, sender.PeerId);
 
-        internal async Task AnnounceFromAsync(Message message, Multiaddress remoteAddress, Nethermind.Libp2p.Core.Dto.PublicKey? remotePublicKey = null)
+        internal async Task AnnounceFromAsync(Message message, Multiaddress remoteAddress,
+            Nethermind.Libp2p.Core.Dto.PublicKey? remotePublicKey = null, PeerId? authenticatedRemotePeerId = null)
         {
-            var context = Context(remoteAddress, remotePublicKey);
+            var context = Context(remoteAddress, remotePublicKey, authenticatedRemotePeerId);
             var channel = new Channel();
             var listen = _protocol.ListenAsync(channel.Reverse, context);
             try
@@ -258,10 +261,11 @@ public class ProviderRetentionIntegrationTests
             }
         }
 
-        private static ISessionContext Context(Multiaddress remoteAddress, Nethermind.Libp2p.Core.Dto.PublicKey? remotePublicKey = null)
+        private static ISessionContext Context(Multiaddress remoteAddress, Nethermind.Libp2p.Core.Dto.PublicKey? remotePublicKey = null,
+            PeerId? authenticatedRemotePeerId = null)
         {
             var context = Substitute.For<ISessionContext>();
-            context.State.Returns(new State { RemoteAddress = remoteAddress, RemotePublicKey = remotePublicKey });
+            context.State.Returns(new State { RemoteAddress = remoteAddress, RemotePublicKey = remotePublicKey, AuthenticatedRemotePeerId = authenticatedRemotePeerId });
             return context;
         }
 

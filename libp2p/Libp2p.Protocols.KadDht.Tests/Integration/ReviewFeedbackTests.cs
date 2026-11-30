@@ -86,6 +86,7 @@ public class ReviewFeedbackTests
         using var harness = new KadWireHarness(path, new KadDhtOptions { MaxAddressesPerProvider = 3 }, providers: store);
         harness.Context.State.RemoteAddress = Multiaddress.Decode($"/p2p/{Id(1)}");
         harness.Context.State.RemotePublicKey = Key(1);
+        harness.Context.State.AuthenticatedRemotePeerId = Id(1);
         var request = new Message { Type = Message.Types.MessageType.AddProvider, Key = ByteString.CopyFrom(new byte[] { 1 }) };
         request.ProviderPeers.Add(WirePeer(1,
             $"/ip4/1.1.1.1/tcp/4001/p2p/{Id(2)}",
@@ -226,6 +227,7 @@ public class ReviewFeedbackTests
         using var harness = new KadWireHarness("fallback", new KadDhtOptions { MaxProvidersPerKey = 3 }, providers: store, loggerFactory: factory);
         harness.Context.State.RemoteAddress = Multiaddress.Decode($"/p2p/{Id(2)}");
         harness.Context.State.RemotePublicKey = Key(2);
+        harness.Context.State.AuthenticatedRemotePeerId = Id(2);
         var request = new Message { Type = Message.Types.MessageType.AddProvider, Key = ByteString.CopyFrom(new byte[] { 1 }) };
         request.ProviderPeers.Add(WirePeer(1));
         request.ProviderPeers.Add(WirePeer(3));

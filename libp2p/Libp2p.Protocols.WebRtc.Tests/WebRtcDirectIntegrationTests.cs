@@ -100,6 +100,8 @@ public class WebRtcDirectIntegrationTests
             Assert.That(new Identity(listener.State.RemotePublicKey!).PeerId, Is.EqualTo(dialer.Identity.PeerId),
                 "Each half must have recovered the other's identity from the Noise handshake before the session.");
             Assert.That(new Identity(dialer.State.RemotePublicKey!).PeerId, Is.EqualTo(listener.Identity.PeerId));
+            Assert.That(listener.State.AuthenticatedRemotePeerId, Is.EqualTo(dialer.Identity.PeerId));
+            Assert.That(dialer.State.AuthenticatedRemotePeerId, Is.EqualTo(listener.Identity.PeerId));
         });
 
         cts.Cancel();

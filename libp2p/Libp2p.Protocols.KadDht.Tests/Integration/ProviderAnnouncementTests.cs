@@ -163,7 +163,8 @@ public class ProviderAnnouncementTests
         context.State.Returns(new State
         {
             RemoteAddress = Multiaddress.Decode($"/p2p/{identity.PeerId}"),
-            RemotePublicKey = identity.PublicKey
+            RemotePublicKey = identity.PublicKey,
+            AuthenticatedRemotePeerId = identity.PeerId
         });
         return context;
     }

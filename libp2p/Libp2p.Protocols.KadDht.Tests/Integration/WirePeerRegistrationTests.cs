@@ -45,7 +45,7 @@ public class WirePeerRegistrationTests
     {
         var store = Substitute.For<IProviderStore>();
         using var harness = new KadWireHarness(path, new KadDhtOptions { MaxProvidersPerKey = 2 }, providers: store);
-        harness.Context.State.Returns(new State { RemoteAddress = Multiaddress.Decode($"/p2p/{Id(1)}"), RemotePublicKey = Key(1) });
+        harness.Context.State.Returns(new State { RemoteAddress = Multiaddress.Decode($"/p2p/{Id(1)}"), RemotePublicKey = Key(1), AuthenticatedRemotePeerId = Id(1) });
         var message = new Message { Type = Message.Types.MessageType.AddProvider, Key = ByteString.CopyFrom(new byte[] { 1 }) };
         message.ProviderPeers.Add(new Message.Types.Peer { Id = ByteString.CopyFrom(new byte[100_000]) });
         message.ProviderPeers.Add(WirePeer(1));

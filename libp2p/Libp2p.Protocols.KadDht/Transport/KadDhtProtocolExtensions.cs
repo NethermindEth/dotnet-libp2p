@@ -214,15 +214,14 @@ public static class KadDhtProtocolExtensions
                 return new Message { Type = Message.Types.MessageType.AddProvider };
 
             var logger = loggerFactory?.CreateLogger("KadDhtProtocolExtensions");
-            // The sender must be authenticated by the transport handshake. The address's /p2p suffix is only a claim,
-            // so the identity is derived from the verified remote public key instead.
-            var senderPublicKey = ctx.State.RemotePublicKey;
-            if (senderPublicKey is null)
+            // RemotePublicKey can come from a plaintext identity exchange, which does not prove key possession.
+            // Only accept provider announcements when an authenticated transport recorded the verified identity.
+            var senderPeerId = ctx.State.AuthenticatedRemotePeerId;
+            if (senderPeerId is null)
             {
-                logger?.LogDebug("Dropped ADD_PROVIDER: session has no authenticated remote public key.");
+                logger?.LogDebug("Dropped ADD_PROVIDER: session has no transport-authenticated remote identity.");
                 return new Message { Type = Message.Types.MessageType.AddProvider };
             }
-            var senderPeerId = new PeerId(senderPublicKey);
             bool logMismatch = logger?.IsEnabled(LogLevel.Debug) == true;
             ByteString? firstMismatch = null;
             int rejectedCount = 0;

@@ -102,6 +102,9 @@ public class State
     public Multiaddress? LocalAddress { get; set; }
     public Multiaddress? RemoteAddress { get; set; }
     public PublicKey? RemotePublicKey { get; set; }
+    /// <summary>Remote peer identity proven by an authenticated transport handshake.</summary>
+    /// <remarks>Plaintext identity exchange may populate <see cref="RemotePublicKey"/> but does not prove key possession.</remarks>
+    public PeerId? AuthenticatedRemotePeerId { get; set; }
     public PeerId? RemotePeerId => RemoteAddress?.GetPeerId();
 
     /// <summary>Highest signed peer record sequence verified for this session's remote peer.</summary>
