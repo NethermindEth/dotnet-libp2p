@@ -12,24 +12,15 @@ public sealed class BuiltInProtocolLimits
     public InboundStreamLimit? Identify { get; init; } = new(512, 64);
     public InboundStreamLimit? IdentifyPush { get; init; } = new(512, 64);
     /// <remarks>
-    /// <para>
-    /// Ping's specification says a listener "SHOULD accept at most two streams per peer", but two
-    /// cannot be applied here yet: one limit instance is shared by every local peer of a factory and
-    /// <see cref="InboundStreamLimit"/> counts per remote <c>PeerId</c> only, so a remote holding one
-    /// stream to each of three local peers would have the third refused. Scoping the count to the
-    /// local peer as well is the prerequisite; until then this keeps the generic allowance.
-    /// </para>
-    /// <para>
-    /// That scoping is not a free change. Counting per remote across the whole registration is
-    /// deliberate — it bounds what one remote costs a factory in total, and
-    /// <c>KadReadLimitsTests.RegisteredLimitsRefuseBeforeDispatchAndRecoverAfterReadTimeout</c>
-    /// asserts it. Keying on the pair instead would let one remote take this allowance at every
-    /// local peer, so it is a resource decision for the whole limiter rather than a ping detail.
-    /// The outbound half of the rule does not depend on it and is enforced by
-    /// <see cref="IOutboundStreamLimited"/>.
-    /// </para>
+    /// Ping's <see href="https://github.com/libp2p/specs/blob/master/ping/ping.md">specification</see>
+    /// says a listener "SHOULD accept at most two streams per peer". Two is only safe counted per
+    /// local and remote pair, so this is the one family that opts into <see cref="InboundStreamLimit.PerLocalPeer"/>:
+    /// one instance is shared by every local peer of a factory, and counted per remote alone a peer
+    /// holding one stream at each of three local peers would have the third refused. The trade is
+    /// that a remote may hold two at each local peer rather than two across the factory; the total
+    /// of 512 still spans them all.
     /// </remarks>
-    public InboundStreamLimit? Ping { get; init; } = new(512, 64);
+    public InboundStreamLimit? Ping { get; init; } = new(512, 2, perLocalPeer: true);
     public InboundStreamLimit? RelayStop { get; init; } = new(512, 64);
     public InboundStreamLimit? RelayHop { get; init; } = new(512, 64);
     public InboundStreamLimit? Pubsub { get; init; } = new(512, 64);

@@ -5,7 +5,6 @@ using Google.Protobuf;
 using Libp2p.Protocols.KadDht.Kademlia;
 using Microsoft.Extensions.Logging;
 using Multiformats.Address;
-using System.Collections.Concurrent;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;

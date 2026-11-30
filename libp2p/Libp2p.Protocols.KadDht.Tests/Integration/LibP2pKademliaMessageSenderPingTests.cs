@@ -130,9 +130,9 @@ public class LibP2pKademliaMessageSenderPingTests
     }
 
     /// <summary>
-    /// Once our own checks are coalesced, a refusal means a ping from elsewhere in the process holds
-    /// the stream. Neither answer may be invented: reporting a failure removes the peer, and reporting
-    /// success clears its recorded failures without a pong. The probe waits for the stream instead.
+    /// A refusal means another ping holds this peer's one outbound stream. Neither answer may be
+    /// invented: reporting a failure removes the peer, and reporting success clears its recorded
+    /// failures without a pong. The probe waits for the stream instead.
     /// </summary>
     [Test]
     public async Task Ping_AnotherPingHoldsTheStream_WaitsForItThenProbes()
