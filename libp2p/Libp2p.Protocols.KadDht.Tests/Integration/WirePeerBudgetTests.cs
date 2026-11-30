@@ -164,8 +164,9 @@ public class WirePeerBudgetTests
         await store.DidNotReceive().AddProviderAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<ProviderRecord>(), Arg.Any<CancellationToken>());
     }
 
-    [TestCase(33, 0)]
-    [TestCase(34, 1)]
+    // Key-derived Ed25519 peer ids are 38 bytes, so the limit boundary sits at 38.
+    [TestCase(37, 0)]
+    [TestCase(38, 1)]
     public async Task ConfiguredIdentityByteLimitIsAppliedBeforeConversion(int limit, int count)
     {
         var response = new Message();

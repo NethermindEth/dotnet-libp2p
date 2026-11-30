@@ -31,8 +31,8 @@ public class ProviderRetentionIntegrationTests
             MaxProviderRecordBytes = 2048
         };
         using var harness = new WireHarness(path, options);
-        var first = new Identity(new byte[32]).PeerId;
-        var second = new Identity(Enumerable.Repeat((byte)1, 32).ToArray()).PeerId;
+        var first = new Identity(new byte[32]);
+        var second = new Identity(Enumerable.Repeat((byte)1, 32).ToArray());
         var addresses = new[] { "/unix/" + new string('x', 600) }
             .Concat(Enumerable.Repeat("/ip4/127.0.0.1", 16)).Append("/ip4/1.1.1.1").ToArray();
         await harness.AnnounceAsync(Announcement([1], first, addresses), first);
@@ -41,7 +41,7 @@ public class ProviderRetentionIntegrationTests
         await harness.AnnounceAsync(Announcement([3], first), first);
         var providers = (await harness.QueryAsync([1])).ProviderPeers;
         Assert.That(providers, Has.Count.EqualTo(1));
-        Assert.That(providers.Single().Id, Is.EqualTo(ByteString.CopyFrom(first.Bytes)));
+        Assert.That(providers.Single().Id, Is.EqualTo(ByteString.CopyFrom(first.PeerId.Bytes)));
         Assert.That(providers.Single().Addrs.Select(a => Multiaddress.Decode(a.ToByteArray()).ToString()),
             Is.EqualTo(addresses.Take(17)));
         Assert.That((await harness.QueryAsync([2])).ProviderPeers, Has.Count.EqualTo(1));
@@ -59,11 +59,11 @@ public class ProviderRetentionIntegrationTests
             .Returns(true);
         var options = new KadDhtOptions { MaxAddressesPerProvider = 2, MaxProviderRecordBytes = 200 };
         using var harness = new WireHarness(path, options, store);
-        var peer = new Identity(new byte[32]).PeerId;
+        var peer = new Identity(new byte[32]);
         var message = Announcement([1], peer, "/unix/" + new string('x', 200), "/ip4/1.1.1.1", "/ip4/2.2.2.2");
         await harness.AnnounceAsync(message, peer);
         await store.Received(1).AddProviderAsync(Arg.Is<ReadOnlyMemory<byte>>(key => key.Length == 1),
-            Arg.Is<ProviderRecord>(p => p.PeerId.Equals(peer) && p.Multiaddrs.SequenceEqual(new[] { "/ip4/1.1.1.1" })),
+            Arg.Is<ProviderRecord>(p => p.PeerId.Equals(peer.PeerId) && p.Multiaddrs.SequenceEqual(new[] { "/ip4/1.1.1.1" })),
             Arg.Any<CancellationToken>());
     }
 
@@ -79,22 +79,22 @@ public class ProviderRetentionIntegrationTests
         Assert.That(decoded.StartsWith("/unix/", StringComparison.Ordinal), Is.True);
         var store = Substitute.For<IProviderStore>();
         using var harness = new WireHarness("direct", new KadDhtOptions(), store);
-        var peer = new Identity(new byte[32]).PeerId;
+        var peer = new Identity(new byte[32]);
         var message = Announcement([1], peer);
         message.ProviderPeers.Single().Addrs.Add(ByteString.CopyFrom(encoded));
         Assert.That(message.CalculateSize(), Is.LessThan(new KadDhtOptions().MaxMessageSize));
         await harness.AnnounceAsync(message, peer);
         await store.Received(1).AddProviderAsync(Arg.Any<ReadOnlyMemory<byte>>(),
-            Arg.Is<ProviderRecord>(p => p.PeerId.Equals(peer) && p.Multiaddrs.Count == 0), Arg.Any<CancellationToken>());
+            Arg.Is<ProviderRecord>(p => p.PeerId.Equals(peer.PeerId) && p.Multiaddrs.Count == 0), Arg.Any<CancellationToken>());
     }
 
     [TestCase(0, 1)]
     [TestCase(-1, 0)]
     public async Task WireBudget_AccountsForNormalizedStringRatherThanEncodedLength(int delta, int expectedCount)
     {
-        var peer = new Identity(new byte[32]).PeerId;
+        var peer = new Identity(new byte[32]);
         const string address = "/ip4/127.0.0.1";
-        int identityBytes = 8 + peer.Bytes.Length + 2 * peer.ToString().Length;
+        int identityBytes = 8 + peer.PeerId.Bytes.Length + 2 * peer.PeerId.ToString().Length;
         var options = new KadDhtOptions { MaxProviderRecordBytes = identityBytes + 2 * address.Length + delta };
         var store = Substitute.For<IProviderStore>();
         using var harness = new WireHarness("direct", options, store);
@@ -107,7 +107,7 @@ public class ProviderRetentionIntegrationTests
     [Test]
     public async Task WireAddresses_MalformedEntryConsumesInspectionSlot()
     {
-        var peer = new Identity(new byte[32]).PeerId;
+        var peer = new Identity(new byte[32]);
         var store = Substitute.For<IProviderStore>();
         using var harness = new WireHarness("direct", new KadDhtOptions { MaxAddressesPerProvider = 2 }, store);
         var message = Announcement([1], peer, "/ip4/1.1.1.1", "/ip4/2.2.2.2");
@@ -123,8 +123,8 @@ public class ProviderRetentionIntegrationTests
     [TestCase(false, false)]
     public async Task Handler_PreservesSenderAndServerModeGates(bool client, bool mismatch)
     {
-        var peer = new Identity(new byte[32]).PeerId;
-        var other = new Identity(Enumerable.Repeat((byte)1, 32).ToArray()).PeerId;
+        var peer = new Identity(new byte[32]);
+        var other = new Identity(Enumerable.Repeat((byte)1, 32).ToArray());
         var store = Substitute.For<IProviderStore>();
         var options = new KadDhtOptions { Mode = client ? KadDhtMode.Client : KadDhtMode.Server };
         using var harness = new WireHarness("direct", options, store);
@@ -136,8 +136,8 @@ public class ProviderRetentionIntegrationTests
     [Test]
     public async Task Handler_RejectsProvidersWhenSenderAddressHasNoPeerId()
     {
-        // Without a /p2p suffix the sender is unauthenticated, so no provider may be stored.
-        var peer = new Identity(new byte[32]).PeerId;
+        // Without a handshake-verified public key the sender is unauthenticated, so no provider may be stored.
+        var peer = new Identity(new byte[32]);
         var store = Substitute.For<IProviderStore>();
         using var harness = new WireHarness("direct", new KadDhtOptions(), store);
         await harness.AnnounceFromAsync(Announcement([1], peer), Multiaddress.Decode("/ip4/127.0.0.1/tcp/4001"));
@@ -148,7 +148,7 @@ public class ProviderRetentionIntegrationTests
     [TestCase(true)]
     public async Task WireBudget_RejectsOversizedKeyOrPeerBeforeCustomStore(bool oversizedPeer)
     {
-        var peer = new Identity(new byte[32]).PeerId;
+        var peer = new Identity(new byte[32]);
         var store = Substitute.For<IProviderStore>();
         using var harness = new WireHarness("direct", new KadDhtOptions(), store);
         var message = Announcement(oversizedPeer ? new byte[] { 1 } : new byte[100_000], peer);
@@ -174,8 +174,8 @@ public class ProviderRetentionIntegrationTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new WireHarness("direct", options, Substitute.For<IProviderStore>()));
     }
 
-    private static Message Announcement(byte[] key, PeerId peer, params string[] addresses) =>
-        MessageHelper.CreateAddProviderRequest(key, [peer.ToDhtNode(addresses)]);
+    private static Message Announcement(byte[] key, Identity peer, params string[] addresses) =>
+        MessageHelper.CreateAddProviderRequest(key, [peer.PeerId.ToDhtNode(addresses)]);
 
     private sealed class WireHarness : IDisposable
     {
@@ -215,12 +215,12 @@ public class ProviderRetentionIntegrationTests
             }
         }
 
-        internal Task AnnounceAsync(Message message, PeerId sender) =>
-            AnnounceFromAsync(message, Multiaddress.Decode($"/p2p/{sender}"));
+        internal Task AnnounceAsync(Message message, Identity sender) =>
+            AnnounceFromAsync(message, Multiaddress.Decode($"/p2p/{sender.PeerId}"), sender.PublicKey);
 
-        internal async Task AnnounceFromAsync(Message message, Multiaddress remoteAddress)
+        internal async Task AnnounceFromAsync(Message message, Multiaddress remoteAddress, Nethermind.Libp2p.Core.Dto.PublicKey? remotePublicKey = null)
         {
-            var context = Context(remoteAddress);
+            var context = Context(remoteAddress, remotePublicKey);
             var channel = new Channel();
             var listen = _protocol.ListenAsync(channel.Reverse, context);
             try
@@ -258,10 +258,10 @@ public class ProviderRetentionIntegrationTests
             }
         }
 
-        private static ISessionContext Context(Multiaddress remoteAddress)
+        private static ISessionContext Context(Multiaddress remoteAddress, Nethermind.Libp2p.Core.Dto.PublicKey? remotePublicKey = null)
         {
             var context = Substitute.For<ISessionContext>();
-            context.State.Returns(new State { RemoteAddress = remoteAddress });
+            context.State.Returns(new State { RemoteAddress = remoteAddress, RemotePublicKey = remotePublicKey });
             return context;
         }
 
