@@ -133,6 +133,17 @@ public class ProviderRetentionIntegrationTests
             Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<ProviderRecord>(), Arg.Any<CancellationToken>());
     }
 
+    [Test]
+    public async Task Handler_RejectsProvidersWhenSenderAddressHasNoPeerId()
+    {
+        // Without a /p2p suffix the sender is unauthenticated, so no provider may be stored.
+        var peer = new Identity(new byte[32]).PeerId;
+        var store = Substitute.For<IProviderStore>();
+        using var harness = new WireHarness("direct", new KadDhtOptions(), store);
+        await harness.AnnounceFromAsync(Announcement([1], peer), Multiaddress.Decode("/ip4/127.0.0.1/tcp/4001"));
+        Assert.That(store.ReceivedCalls().Count(), Is.EqualTo(0));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task WireBudget_RejectsOversizedKeyOrPeerBeforeCustomStore(bool oversizedPeer)
@@ -204,9 +215,12 @@ public class ProviderRetentionIntegrationTests
             }
         }
 
-        internal async Task AnnounceAsync(Message message, PeerId sender)
+        internal Task AnnounceAsync(Message message, PeerId sender) =>
+            AnnounceFromAsync(message, Multiaddress.Decode($"/p2p/{sender}"));
+
+        internal async Task AnnounceFromAsync(Message message, Multiaddress remoteAddress)
         {
-            var context = Context(sender);
+            var context = Context(remoteAddress);
             var channel = new Channel();
             var listen = _protocol.ListenAsync(channel.Reverse, context);
             try
@@ -226,7 +240,7 @@ public class ProviderRetentionIntegrationTests
 
         internal async Task<Message> QueryAsync(byte[] key)
         {
-            var context = Context(new Identity(new byte[32]).PeerId);
+            var context = Context(Multiaddress.Decode($"/p2p/{new Identity(new byte[32]).PeerId}"));
             var channel = new Channel();
             var listen = _protocol.ListenAsync(channel.Reverse, context);
             try
@@ -244,10 +258,10 @@ public class ProviderRetentionIntegrationTests
             }
         }
 
-        private static ISessionContext Context(PeerId peer)
+        private static ISessionContext Context(Multiaddress remoteAddress)
         {
             var context = Substitute.For<ISessionContext>();
-            context.State.Returns(new State { RemoteAddress = Multiaddress.Decode($"/p2p/{peer}") });
+            context.State.Returns(new State { RemoteAddress = remoteAddress });
             return context;
         }
 
