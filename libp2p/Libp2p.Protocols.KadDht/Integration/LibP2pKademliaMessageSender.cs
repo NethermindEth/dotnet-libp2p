@@ -66,12 +66,15 @@ public class LibP2pKademliaMessageSender : IDhtMessageSender
         _logger?.LogDebug("Checking liveness of {NodeId}", receiver.PeerId);
 
         using CancellationTokenSource operation = CancellationTokenSource.CreateLinkedTokenSource(token);
-        // An infinite timeout means no deadline, and adding the allowance to it would wrap the
-        // sentinel into a two-second one. The contention wait keeps its own timer either way.
+        // The dial and the ping share the caller's own budget, so a check that meets no contention
+        // costs exactly what it did before. Waiting behind another ping earns that time back, and
+        // only that. An infinite timeout means no deadline at all.
         if (_operationTimeout != Timeout.InfiniteTimeSpan)
         {
-            operation.CancelAfter(_operationTimeout + LivenessProbe.ContentionAllowance);
+            operation.CancelAfter(_operationTimeout);
         }
+
+        Action<TimeSpan> giveBackWaiting = LivenessProbe.DeadlineExtender(operation, _operationTimeout);
 
         try
         {
@@ -79,7 +82,7 @@ public class LibP2pKademliaMessageSender : IDhtMessageSender
             // A successful dial alone can return a cached session without touching the wire.
             ISession session = await DialNodeAsync(receiver, operation.Token).ConfigureAwait(false);
             await LivenessProbe.ProbeWaitingForStreamAsync(
-                session, _operationTimeout, token, operation.Token).ConfigureAwait(false);
+                session, _operationTimeout, token, operation.Token, giveBackWaiting).ConfigureAwait(false);
 
             _logger?.LogTrace("Connection to {NodeId} is alive", receiver.PeerId);
             // Bootstrap relies on the transport to re-admit responding bootnodes.

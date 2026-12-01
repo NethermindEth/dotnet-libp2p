@@ -1088,7 +1088,9 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
             if (isListener && top.InboundLimit is { } inboundLimit)
             {
                 limitedPeer = session.State.RemotePeerId;
-                limitedLocalPeer = Identity.PeerId;
+                // Identity.PeerId rebuilds the id and copies its bytes on every read, so only a
+                // limit that actually counts per local peer pays for it.
+                limitedLocalPeer = inboundLimit.PerLocalPeer ? Identity.PeerId : null;
                 limitedProtocolId = top.Id;
                 if (!inboundLimit.TryAcquire(limitedPeer, out bool perPeerLimit, limitedLocalPeer))
                 {

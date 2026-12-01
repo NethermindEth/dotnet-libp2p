@@ -61,9 +61,10 @@ public sealed class LibP2pKademliaMessageSender<TPublicKey, TNode> : IKademliaMe
             // it earlier would charge the probe for time spent queueing behind other operations, and
             // an expiry before any ping was sent reads as a dead peer.
             using CancellationTokenSource operation = CancellationTokenSource.CreateLinkedTokenSource(token);
-            operation.CancelAfter(LivenessProbe.DefaultTimeout + LivenessProbe.ContentionAllowance);
+            operation.CancelAfter(LivenessProbe.DefaultTimeout);
             await LivenessProbe.ProbeWaitingForStreamAsync(
-                session, LivenessProbe.DefaultTimeout, token, operation.Token);
+                session, LivenessProbe.DefaultTimeout, token, operation.Token,
+                LivenessProbe.DeadlineExtender(operation, LivenessProbe.DefaultTimeout));
         });
     }
 

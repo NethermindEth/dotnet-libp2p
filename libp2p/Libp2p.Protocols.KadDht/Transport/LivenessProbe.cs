@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
@@ -52,8 +53,31 @@ internal static class LivenessProbe
     /// a peer is judged on a request it actually had the time to answer.
     /// </para>
     /// </remarks>
+    /// <summary>
+    /// Hands back a callback that returns to <paramref name="operation"/> the time a probe spent
+    /// waiting for someone else's ping, up to <see cref="ContentionAllowance"/> in total. The
+    /// deadline therefore starts as the caller's own budget and grows only when contention is
+    /// actually met, rather than carrying the allowance on every call.
+    /// </summary>
+    public static Action<TimeSpan> DeadlineExtender(CancellationTokenSource operation, TimeSpan budget)
+    {
+        if (budget == Timeout.InfiniteTimeSpan) return static _ => { };
+
+        long started = Stopwatch.GetTimestamp();
+        TimeSpan granted = TimeSpan.Zero;
+        return waited =>
+        {
+            TimeSpan room = ContentionAllowance - granted;
+            if (room <= TimeSpan.Zero) return;
+
+            granted += waited < room ? waited : room;
+            TimeSpan remaining = budget + granted - Stopwatch.GetElapsedTime(started);
+            operation.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        };
+    }
+
     public static async Task ProbeWaitingForStreamAsync(ISession session, TimeSpan timeout,
-        CancellationToken callerToken, CancellationToken operationToken)
+        CancellationToken callerToken, CancellationToken operationToken, Action<TimeSpan>? waitedForStream = null)
     {
         // Waiting has its own bound, so a held stream cannot eat the time the round trip needs, and
         // the operation's deadline still caps the whole thing.
@@ -72,9 +96,11 @@ internal static class LivenessProbe
                 // Running out of the allowance means the stream never freed. That is still local
                 // contention and still says nothing about the remote, so it stays distinguishable
                 // from a probe the peer actually failed.
+                long waitStarted = Stopwatch.GetTimestamp();
                 try
                 {
                     await Task.Delay(ContentionRetryDelay, wait.Token).ConfigureAwait(false);
+                    waitedForStream?.Invoke(Stopwatch.GetElapsedTime(waitStarted));
                 }
                 catch (OperationCanceledException) when (wait.IsCancellationRequested && !callerToken.IsCancellationRequested)
                 {

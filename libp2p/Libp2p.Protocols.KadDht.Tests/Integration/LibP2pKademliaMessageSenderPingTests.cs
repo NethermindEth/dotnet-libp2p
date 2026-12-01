@@ -209,4 +209,26 @@ public class LibP2pKademliaMessageSenderPingTests
         Assert.That(alive, Is.True);
         await _session.DidNotReceive().DisconnectAsync();
     }
+
+    /// <summary>
+    /// A check that meets no contention costs exactly the configured timeout. The allowance for
+    /// waiting behind another ping is earned, not carried on every call, so a dial and a ping that
+    /// together overrun the budget still fail.
+    /// </summary>
+    [Test]
+    public async Task Ping_WithNoContention_DoesNotGetTheContentionAllowance()
+    {
+        TimeSpan budget = TimeSpan.FromMilliseconds(900);
+        TimeSpan half = TimeSpan.FromMilliseconds(600);
+        _localPeer.DialAsync(Multiaddress.Decode(Address), Arg.Any<CancellationToken>())
+            .Returns(async call => { await Task.Delay(half, call.Arg<CancellationToken>()); return _session; });
+        _session.DialAsync<PingProtocol>(Arg.Any<CancellationToken>())
+            .Returns(async call => await Task.Delay(half, call.Arg<CancellationToken>()));
+        var sender = new LibP2pKademliaMessageSender(_localPeer, operationTimeout: budget);
+
+        // 600ms dial plus a 600ms ping is 1200ms against a 900ms budget.
+        bool alive = await sender.Ping(_node, CancellationToken.None).WaitAsync(TestTimeout);
+
+        Assert.That(alive, Is.False, "The dial and the ping share the caller's budget.");
+    }
 }
