@@ -1065,12 +1065,15 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
         // allowance it never took, which would raise the cap a little further with every dial.
         InboundStreamLimit? acquiredLimit = null;
         PeerId? limitedPeer = null;
+        // Captured once so the acquire and the release cannot disagree: releasing with a different
+        // local half leaves the entry counted forever and blocks that pair for good.
+        PeerId? limitedLocalPeer = null;
         string? limitedProtocolId = null;
         int cleanedUp = 0;
         void ReleaseInboundAllowance()
         {
             if (acquiredLimit is null) return;
-            acquiredLimit.Release(limitedPeer);
+            acquiredLimit.Release(limitedPeer, limitedLocalPeer);
             Libp2pMetrics.InboundStreamsActive.Add(-1, new KeyValuePair<string, object?>("protocol", limitedProtocolId));
         }
 
@@ -1085,8 +1088,11 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
             if (isListener && top.InboundLimit is { } inboundLimit)
             {
                 limitedPeer = session.State.RemotePeerId;
+                // Identity.PeerId rebuilds the id and copies its bytes on every read, so only a
+                // limit that actually counts per local peer pays for it.
+                limitedLocalPeer = inboundLimit.PerLocalPeer ? Identity.PeerId : null;
                 limitedProtocolId = top.Id;
-                if (!inboundLimit.TryAcquire(limitedPeer, out bool perPeerLimit))
+                if (!inboundLimit.TryAcquire(limitedPeer, out bool perPeerLimit, limitedLocalPeer))
                 {
                     // Refuse before the protocol reads anything, and reset rather than end the stream,
                     // as go-libp2p does for a denied reservation: an orderly close would reach the peer
