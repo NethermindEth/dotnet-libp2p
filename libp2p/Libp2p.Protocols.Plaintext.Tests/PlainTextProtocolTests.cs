@@ -37,6 +37,7 @@ public class PlainTextProtocolTests
         await HandshakeAsync(state, ValidExchange(remote), isListener);
 
         Assert.That(state.RemotePublicKey, Is.EqualTo(remote.PublicKey));
+        Assert.That(state.AuthenticatedRemotePeerId, Is.Null, "Plaintext exchange does not prove possession of the remote private key.");
     }
 
     [TestCase(false)]
@@ -51,6 +52,7 @@ public class PlainTextProtocolTests
         Assert.Multiple(() =>
         {
             Assert.That(state.RemotePublicKey, Is.EqualTo(remote.PublicKey));
+            Assert.That(state.AuthenticatedRemotePeerId, Is.Null, "Plaintext exchange does not prove possession of the remote private key.");
             Assert.That(state.RemoteAddress!.GetPeerId(), Is.EqualTo(remote.PeerId));
         });
     }

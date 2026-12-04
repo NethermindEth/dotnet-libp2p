@@ -458,6 +458,7 @@ public class NoiseProtocolTests
         Assert.Multiple(() =>
         {
             Assert.That(listenerState.RemotePublicKey, Is.EqualTo(initiator.PublicKey));
+            Assert.That(listenerState.AuthenticatedRemotePeerId, Is.EqualTo(initiator.PeerId));
             Assert.That(listenerState.RemoteAddress!.GetPeerId(), Is.EqualTo(initiator.PeerId));
         });
         await downChannel.CloseAsync();
@@ -482,6 +483,7 @@ public class NoiseProtocolTests
         await upgraded.WaitAsync(TimeSpan.FromSeconds(10));
 
         Assert.That(dialerState.RemotePublicKey, Is.EqualTo(responder.PublicKey));
+        Assert.That(dialerState.AuthenticatedRemotePeerId, Is.EqualTo(responder.PeerId));
         await downChannel.CloseAsync();
         await Task.WhenAll(listenTask, dialTask).WaitAsync(TimeSpan.FromSeconds(10)).ContinueWith(_ => { }, TaskScheduler.Default);
     }

@@ -22,7 +22,10 @@ namespace Nethermind.Libp2p.Protocols.KadDht.Tests.Integration;
 
 public class WirePeerSafetyTests
 {
-    internal static PeerId Id(int index) => new([0x12, 0x20, .. System.Security.Cryptography.SHA256.HashData(BitConverter.GetBytes(index))]);
+    // Peer ids are derived from real keys so a session's handshake-verified public key can identify the sender.
+    internal static Nethermind.Libp2p.Core.Dto.PublicKey Key(int index) => new Identity(System.Security.Cryptography.SHA256.HashData(BitConverter.GetBytes(index))).PublicKey;
+
+    internal static PeerId Id(int index) => new PeerId(Key(index));
 
     internal static Message.Types.Peer WirePeer(int index, params string[] addresses)
     {

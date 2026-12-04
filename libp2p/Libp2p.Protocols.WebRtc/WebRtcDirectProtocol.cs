@@ -270,6 +270,7 @@ public class WebRtcDirectProtocol : ITransportProtocol
                 token);
 
             connectionContext.State.RemotePublicKey = remoteKey;
+            connectionContext.State.AuthenticatedRemotePeerId = new(remoteKey);
             connectionContext.State.RemoteAddress = AuthenticatedAddress(
                 endpoint, expectedFingerprint, remoteKey, expectedPeerId);
 
@@ -581,6 +582,7 @@ public class WebRtcDirectProtocol : ITransportProtocol
                 authenticating.Token);
 
             connectionContext.State.RemotePublicKey = remoteKey;
+            connectionContext.State.AuthenticatedRemotePeerId = new(remoteKey);
 
             // The listener dialled nobody, so there is no expected identity to check against --
             // the one Noise just proved is the only one there has ever been.
