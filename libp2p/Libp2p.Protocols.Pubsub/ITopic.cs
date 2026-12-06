@@ -3,6 +3,7 @@
 
 using Google.Protobuf;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 
 namespace Nethermind.Libp2p.Protocols.Pubsub;
 
@@ -23,4 +24,11 @@ public interface ITopic
     /// <see cref="PubsubSettings.GetMessageId"/>.
     /// </summary>
     PubsubSettings.SignaturePolicy? SignaturePolicy { get; set; }
+
+    /// <summary>
+    /// Validates this topic's received messages in place of <see cref="PubsubRouter.VerifyMessage"/>,
+    /// with the same verdicts and rules, including <see cref="MessageValidity.Deferred"/>. When null,
+    /// <see cref="PubsubRouter.VerifyMessage"/> applies.
+    /// </summary>
+    Func<PeerId, Message, MessageValidity>? Validator { get; set; }
 }

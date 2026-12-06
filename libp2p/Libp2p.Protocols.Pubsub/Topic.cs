@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 
 namespace Nethermind.Libp2p.Protocols.Pubsub;
 
@@ -71,6 +72,9 @@ internal class Topic : ITopic
         }
     }
 
+    private volatile Func<PeerId, Message, MessageValidity>? validator;
+    public Func<PeerId, Message, MessageValidity>? Validator { get => validator; set => validator = value; }
+
     internal IPartialMessagesTopic ConfigurePartialMessages(PartialMessagesTopicOptions options)
     {
         if (options.RequestPartialMessages && !options.SupportsSendingPartialMessages)
@@ -132,6 +136,12 @@ internal sealed class PartialMessagesTopic : IPartialMessagesTopic
     {
         get => topic.SignaturePolicy;
         set => topic.SignaturePolicy = value;
+    }
+
+    public Func<PeerId, Message, MessageValidity>? Validator
+    {
+        get => topic.Validator;
+        set => topic.Validator = value;
     }
 
     public void Publish(byte[] value) => topic.Publish(value);
