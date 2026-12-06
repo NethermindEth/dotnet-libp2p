@@ -16,4 +16,11 @@ public interface ITopic
     bool IsSubscribed { get; }
     void Subscribe();
     void Unsubscribe();
+
+    /// <summary>
+    /// Signature policy for this topic's published and received messages. When null,
+    /// <see cref="PubsubSettings.DefaultSignaturePolicy"/> applies. StrictNoSign requires a custom
+    /// <see cref="PubsubSettings.GetMessageId"/>.
+    /// </summary>
+    PubsubSettings.SignaturePolicy? SignaturePolicy { get; set; }
 }

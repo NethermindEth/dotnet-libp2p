@@ -55,6 +55,22 @@ internal class Topic : ITopic
 
     public event Action<PeerId, byte[]>? OnMessage;
 
+    // -1 means unset, so the router default applies.
+    private int signaturePolicy = -1;
+    public PubsubSettings.SignaturePolicy? SignaturePolicy
+    {
+        get
+        {
+            int value = Volatile.Read(ref signaturePolicy);
+            return value < 0 ? null : (PubsubSettings.SignaturePolicy)value;
+        }
+        set
+        {
+            router.EnsureSignaturePolicySupported(value);
+            Volatile.Write(ref signaturePolicy, value is null ? -1 : (int)value.Value);
+        }
+    }
+
     internal IPartialMessagesTopic ConfigurePartialMessages(PartialMessagesTopicOptions options)
     {
         if (options.RequestPartialMessages && !options.SupportsSendingPartialMessages)
@@ -111,6 +127,12 @@ internal sealed class PartialMessagesTopic : IPartialMessagesTopic
     public bool IsSubscribed => topic.IsSubscribed;
     public bool RequestsPartialMessages => topic.RequestsPartialMessages;
     public bool SupportsSendingPartialMessages => topic.SupportsSendingPartialMessages;
+
+    public PubsubSettings.SignaturePolicy? SignaturePolicy
+    {
+        get => topic.SignaturePolicy;
+        set => topic.SignaturePolicy = value;
+    }
 
     public void Publish(byte[] value) => topic.Publish(value);
 

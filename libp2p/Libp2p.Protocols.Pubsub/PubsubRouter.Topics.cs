@@ -14,6 +14,17 @@ public partial class PubsubRouter
 
     private bool IsLocallySubscribed(string topic) => topicState.TryGetValue(topic, out Topic? state) && state.IsSubscribed;
 
+    private PubsubSettings.SignaturePolicy SignaturePolicyFor(string topic) =>
+        topicState.TryGetValue(topic, out Topic? state) && state.SignaturePolicy is { } policy ? policy : _settings.DefaultSignaturePolicy;
+
+    internal void EnsureSignaturePolicySupported(PubsubSettings.SignaturePolicy? policy)
+    {
+        if (policy is PubsubSettings.SignaturePolicy.StrictNoSign && _settings.GetMessageId == PubsubSettings.ConcatFromAndSeqno)
+        {
+            throw new InvalidOperationException("StrictNoSign requires a custom GetMessageId function.");
+        }
+    }
+
     public ITopic GetTopic(string topicId, bool subscribe = true)
     {
         Topic topic = topicState.GetOrAdd(topicId, static (id, router) => new(router, id), this);
@@ -224,7 +235,7 @@ public partial class PubsubRouter
         // peer and the heartbeat. Only the sequence number needs router state, and it is unique
         // without the lock.
         Rpc rpc = new();
-        if (_settings.DefaultSignaturePolicy is PubsubSettings.SignaturePolicy.StrictNoSign)
+        if (SignaturePolicyFor(topicId) is PubsubSettings.SignaturePolicy.StrictNoSign)
         {
             rpc.Publish.Add(new Message
             {

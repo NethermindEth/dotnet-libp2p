@@ -384,10 +384,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
         {
             throw new ArgumentOutOfRangeException(nameof(PubsubSettings.PendingValidationTimeout));
         }
-        if (_settings.DefaultSignaturePolicy is PubsubSettings.SignaturePolicy.StrictNoSign && _settings.GetMessageId == PubsubSettings.ConcatFromAndSeqno)
-        {
-            throw new InvalidOperationException("StrictNoSign requires a custom GetMessageId function.");
-        }
+        EnsureSignaturePolicySupported(_settings.DefaultSignaturePolicy);
 
         if (_settings.DirectConnectPeriod <= 0)
         {
