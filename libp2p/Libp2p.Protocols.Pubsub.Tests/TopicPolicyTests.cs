@@ -115,16 +115,232 @@ public class TopicPolicyTests
         });
     }
 
-    private static PubsubRouter CreateRouter() => new(new PeerStore(), new PubsubSettings
+    [Test]
+    public void Validator_ReplacesVerifyMessageForItsTopicOnly()
     {
-        GetMessageId = message => new([.. message.Topic.Select(c => (byte)c), .. message.Data.ToByteArray()]),
-    });
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        List<string> routerValidated = [];
+        List<string> deliveries = [];
+        router.VerifyMessage = (_, message) =>
+        {
+            routerValidated.Add(message.Topic);
+            return MessageValidity.Accepted;
+        };
+        ITopic validated = router.GetTopic(Unsigned);
+        validated.Validator = (_, _) => MessageValidity.Rejected;
+        validated.OnMessage += (_, _) => deliveries.Add(Unsigned);
+        router.GetTopic(Signed).OnMessage += (_, _) => deliveries.Add(Signed);
 
-    private static async Task<List<Rpc>> StartWithRemotePeer(PubsubRouter router, params string[] topics)
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 1)));
+        router.OnRpc(TestPeers.PeerId(2), RpcWith(UnsignedMessage(Signed, 1)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(routerValidated, Is.EqualTo(new[] { Signed }));
+            Assert.That(deliveries, Is.EqualTo(new[] { Signed }));
+        });
+    }
+
+    [Test]
+    public void Validator_AcceptedMessageIsDeliveredAndForwarded()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        router.VerifyMessage = (_, _) => MessageValidity.Rejected;
+        ITopic topic = router.GetTopic(Unsigned);
+        PeerId? source = null;
+        topic.Validator = (peer, _) =>
+        {
+            source = peer;
+            return MessageValidity.Accepted;
+        };
+        List<byte[]> deliveries = [];
+        topic.OnMessage += (_, data) => deliveries.Add(data);
+        List<Rpc> forwarded = ConnectForwardingPeer(router, Unsigned);
+
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 7)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(source, Is.EqualTo(TestPeers.PeerId(1)));
+            Assert.That(deliveries, Is.EqualTo(new[] { new byte[] { 7 } }));
+            Assert.That(forwarded.SelectMany(rpc => rpc.Publish).Select(m => m.Data.ToByteArray()), Is.EqualTo(new[] { new byte[] { 7 } }));
+        });
+    }
+
+    [Test]
+    public void Validator_RejectionPenalizesTheSourceWithoutDeliveryOrForwarding()
+    {
+        PubsubSettings settings = Settings(PubsubSettings.SignaturePolicy.StrictNoSign);
+        settings.GraylistThreshold = -0.1;
+        using PubsubRouter router = new(new PeerStore(), settings);
+        ITopic topic = router.GetTopic(Unsigned);
+        int validations = 0;
+        topic.Validator = (_, _) =>
+        {
+            validations++;
+            return MessageValidity.Rejected;
+        };
+        int deliveries = 0;
+        topic.OnMessage += (_, _) => deliveries++;
+        List<Rpc> forwarded = ConnectForwardingPeer(router, Unsigned);
+
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 1)));
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 2)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(validations, Is.EqualTo(1), "The rejection must graylist the source peer.");
+            Assert.That(deliveries, Is.Zero);
+            Assert.That(forwarded, Is.Empty);
+        });
+    }
+
+    [Test]
+    public void Validator_DeferredVerdictCompletesThroughTheRouter()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        ITopic topic = router.GetTopic(Unsigned);
+        topic.Validator = (_, _) => MessageValidity.Deferred;
+        Message? pending = null;
+        TaskCompletionSource validationWork = new();
+        router.OnDeferredMessage = (_, message) =>
+        {
+            pending = message;
+            return validationWork.Task;
+        };
+        List<byte[]> deliveries = [];
+        topic.OnMessage += (_, data) => deliveries.Add(data);
+
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 1)));
+        Assert.That(deliveries, Is.Empty);
+
+        Assert.That(router.CompleteValidation(pending!, MessageValidity.Accepted), Is.True);
+        validationWork.SetResult();
+        Assert.That(deliveries, Is.EqualTo(new[] { new byte[] { 1 } }));
+    }
+
+    [Test]
+    public void Validator_ClearingRestoresVerifyMessage()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        int routerValidations = 0;
+        router.VerifyMessage = (_, _) =>
+        {
+            routerValidations++;
+            return MessageValidity.Accepted;
+        };
+        ITopic topic = router.GetTopic(Unsigned);
+        topic.Validator = (_, _) => MessageValidity.Rejected;
+        int deliveries = 0;
+        topic.OnMessage += (_, _) => deliveries++;
+
+        topic.Validator = null;
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 1)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(routerValidations, Is.EqualTo(1));
+            Assert.That(deliveries, Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void Validator_UnsubscribeReleasesPendingValidationsAndKeepsTheTopicConfiguration()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictSign);
+        ITopic topic = router.GetTopic(Unsigned);
+        topic.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign;
+        int validations = 0;
+        MessageValidity verdict = MessageValidity.Deferred;
+        topic.Validator = (_, _) =>
+        {
+            validations++;
+            return verdict;
+        };
+        Message? pending = null;
+        TaskCompletionSource validationWork = new();
+        router.OnDeferredMessage = (_, message) =>
+        {
+            pending = message;
+            return validationWork.Task;
+        };
+        List<byte[]> deliveries = [];
+        topic.OnMessage += (_, data) => deliveries.Add(data);
+
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 1)));
+        Assert.That(router.PendingValidationCount, Is.EqualTo(1));
+
+        topic.Unsubscribe();
+        Assert.Multiple(() =>
+        {
+            Assert.That(router.PendingValidationCount, Is.Zero);
+            Assert.That(router.CompleteValidation(pending!, MessageValidity.Accepted), Is.False);
+        });
+        validationWork.SetResult();
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 2)));
+        Assert.That(validations, Is.EqualTo(1), "An unsubscribed topic must not run its validator.");
+
+        verdict = MessageValidity.Accepted;
+        topic.Subscribe();
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 3)));
+        Assert.Multiple(() =>
+        {
+            Assert.That(validations, Is.EqualTo(2));
+            Assert.That(topic.SignaturePolicy, Is.EqualTo(PubsubSettings.SignaturePolicy.StrictNoSign));
+            Assert.That(deliveries, Is.EqualTo(new[] { new byte[] { 3 } }));
+        });
+    }
+
+    [Test]
+    public async Task Publish_RunsTheTopicValidatorWithTheLocalPeer()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        int routerValidations = 0;
+        router.VerifyMessage = (_, _) =>
+        {
+            routerValidations++;
+            return MessageValidity.Rejected;
+        };
+        ITopic topic = router.GetTopic(Unsigned, subscribe: false);
+        List<(PeerId Source, byte Data)> validated = [];
+        topic.Validator = (peer, message) =>
+        {
+            validated.Add((peer, message.Data[0]));
+            return message.Data[0] == 1 ? MessageValidity.Accepted : MessageValidity.Rejected;
+        };
+        LocalPeerStub localPeer = new();
+        List<Rpc> sent = await StartWithRemotePeer(router, localPeer, Unsigned);
+
+        router.Publish(Unsigned, [1]);
+        InvalidOperationException? rejected = Assert.Throws<InvalidOperationException>(() => router.Publish(Unsigned, [2]));
+        await router.FlushOutboundAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rejected!.Message, Does.Contain(nameof(MessageValidity.Rejected)));
+            Assert.That(validated, Is.EqualTo(new[] { (localPeer.Identity.PeerId, (byte)1), (localPeer.Identity.PeerId, (byte)2) }));
+            Assert.That(sent.SelectMany(rpc => rpc.Publish).Select(m => m.Data.ToByteArray()), Is.EqualTo(new[] { new byte[] { 1 } }));
+            Assert.That(routerValidations, Is.Zero, "VerifyMessage does not run on publish.");
+        });
+    }
+
+    private static PubsubSettings Settings(PubsubSettings.SignaturePolicy policy) => new()
+    {
+        DefaultSignaturePolicy = policy,
+        GetMessageId = message => new([.. message.Topic.Select(c => (byte)c), .. message.Data.ToByteArray()]),
+    };
+
+    private static PubsubRouter CreateRouter(PubsubSettings.SignaturePolicy policy = PubsubSettings.SignaturePolicy.StrictSign) =>
+        new(new PeerStore(), Settings(policy));
+
+    private static Task<List<Rpc>> StartWithRemotePeer(PubsubRouter router, params string[] topics) =>
+        StartWithRemotePeer(router, new LocalPeerStub(), topics);
+
+    private static async Task<List<Rpc>> StartWithRemotePeer(PubsubRouter router, LocalPeerStub localPeer, params string[] topics)
     {
         using CancellationTokenSource stopped = new();
         stopped.Cancel();
-        await router.StartAsync(new LocalPeerStub(), stopped.Token);
+        await router.StartAsync(localPeer, stopped.Token);
         List<Rpc> sent = [];
         Multiaddress remote = TestPeers.Multiaddr(1);
         router.OutboundConnection(remote, PubsubRouter.FloodsubProtocolVersion, new TaskCompletionSource().Task, sent.Add);
