@@ -696,7 +696,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
                 continue;
             }
 
-            if (!message.VerifySignature(_settings.DefaultSignaturePolicy))
+            if (!message.VerifySignature(SignaturePolicyFor(message.Topic)))
             {
                 // An unauthenticated copy can share the application message ID of a valid message.
                 // It also cannot fulfill an IWANT promise.
