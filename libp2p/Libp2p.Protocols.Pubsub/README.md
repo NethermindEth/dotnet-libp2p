@@ -90,6 +90,20 @@ router.VerifyMessage = (sourcePeer, message) => NeedsAsyncCheck(message)
 
 Configure `MaxPendingValidationMessages`, `MaxPendingValidationBytes`, and `PendingValidationTimeout` in `PubsubSettings` to bound deferred work. `PendingValidationCount` reports the current unexpired count. If the store is full, the callback is absent, or the timeout is invalid, the router drops the deferred message without scoring its source because these are local capacity or configuration conditions. Expired entries are removed when the router next processes a message or queries the count; application validation work is not cancelled on expiry or disposal. An invalid signature is rejected before `VerifyMessage` and does not reserve its message ID, so replaying the same invalid message repeats signature verification.
 
+### Per-topic validation and signature policy
+
+A topic can set its own `Validator` and `SignaturePolicy`. Each one left null falls back to `VerifyMessage` and `PubsubSettings.DefaultSignaturePolicy`.
+
+```csharp
+ITopic blocks = router.GetTopic("blocks");
+blocks.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign;
+blocks.Validator = (sourcePeer, message) => IsValidBlock(message.Data.Span)
+    ? MessageValidity.Accepted
+    : MessageValidity.Rejected;
+```
+
+The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. The signature policy decides whether published messages are signed and which received messages pass signature verification; forwarding reuses the received message unchanged. `StrictNoSign` requires a custom `GetMessageId`, whether set globally or on a topic. Both settings stay on the topic across unsubscribe and resubscribe; set them back to null to use the router defaults.
+
 ## Connecting pubsub peers
 
 Use one of the discovery mechanisms to populate `IPeerStore`, or add known peer addresses manually:
