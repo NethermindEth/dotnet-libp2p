@@ -256,7 +256,7 @@ public partial class PubsubRouter
         // VerifyMessage never ran on publish and still does not.
         if (topicState.GetValueOrDefault(topicId)?.Validator is { } validator)
         {
-            MessageValidity validity = validator(localPeer.Identity.PeerId, publishedMessage);
+            MessageValidity validity = validator(localPeer.Identity.PeerId, publishedMessage.Clone());
             if (validity is not MessageValidity.Accepted)
             {
                 throw new InvalidOperationException($"The validator for topic {topicId} returned {validity} for a local message.");
