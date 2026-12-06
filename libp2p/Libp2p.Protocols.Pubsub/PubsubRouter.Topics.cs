@@ -252,6 +252,17 @@ public partial class PubsubRouter
         }
 
         Message publishedMessage = rpc.Publish[0];
+        // Like go-libp2p, a topic validator also gates local messages. The router-wide
+        // VerifyMessage never ran on publish and still does not.
+        if (topicState.GetValueOrDefault(topicId)?.Validator is { } validator)
+        {
+            MessageValidity validity = validator(localPeer.Identity.PeerId, publishedMessage);
+            if (validity is not MessageValidity.Accepted)
+            {
+                throw new InvalidOperationException($"The validator for topic {topicId} returned {validity} for a local message.");
+            }
+        }
+
         SharedFrame frame = new(rpc);
         MessageId messageId;
         _messageIdCalculations.Wait();

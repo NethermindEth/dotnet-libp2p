@@ -28,7 +28,9 @@ public interface ITopic
     /// <summary>
     /// Validates this topic's received messages in place of <see cref="PubsubRouter.VerifyMessage"/>,
     /// with the same verdicts and rules, including <see cref="MessageValidity.Deferred"/>. When null,
-    /// <see cref="PubsubRouter.VerifyMessage"/> applies.
+    /// <see cref="PubsubRouter.VerifyMessage"/> applies. It also checks local messages before
+    /// <see cref="Publish(byte[])"/> sends them, with the local peer as source; any verdict other
+    /// than <see cref="MessageValidity.Accepted"/> makes the publish throw.
     /// </summary>
     Func<PeerId, Message, MessageValidity>? Validator { get; set; }
 }
