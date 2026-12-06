@@ -60,6 +60,20 @@ public class TopicPolicyTests
     }
 
     [Test]
+    public void SignaturePolicy_StrictSignTopicUnderAStrictNoSignRouter()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        ITopic topic = router.GetTopic(Signed);
+        topic.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictSign;
+        int deliveries = 0;
+        topic.OnMessage += (_, _) => deliveries++;
+
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Signed, 1)));
+
+        Assert.That(deliveries, Is.Zero);
+    }
+
+    [Test]
     public void SignaturePolicy_ClearingRestoresTheRouterPolicy()
     {
         using PubsubRouter router = CreateRouter();
@@ -322,6 +336,19 @@ public class TopicPolicyTests
             Assert.That(sent.SelectMany(rpc => rpc.Publish).Select(m => m.Data.ToByteArray()), Is.EqualTo(new[] { new byte[] { 1 } }));
             Assert.That(routerValidations, Is.Zero, "VerifyMessage does not run on publish.");
         });
+    }
+
+    [Test]
+    public async Task Publish_DeferredVerdictThrows()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        router.GetTopic(Unsigned, subscribe: false).Validator = (_, _) => MessageValidity.Deferred;
+        List<Rpc> sent = await StartWithRemotePeer(router, Unsigned);
+
+        Assert.Throws<InvalidOperationException>(() => router.Publish(Unsigned, [1]));
+        await router.FlushOutboundAsync();
+
+        Assert.That(sent.SelectMany(rpc => rpc.Publish), Is.Empty);
     }
 
     private static PubsubSettings Settings(PubsubSettings.SignaturePolicy policy) => new()
