@@ -92,14 +92,15 @@ Configure `MaxPendingValidationMessages`, `MaxPendingValidationBytes`, and `Pend
 
 ### Per-topic validation and signature policy
 
-A topic can set its own `Validator` and `SignaturePolicy`. Each one left null falls back to `VerifyMessage` and `PubsubSettings.DefaultSignaturePolicy`.
+A topic can set its own `Validator` and `SignaturePolicy`. Each one left null falls back to `VerifyMessage` and `PubsubSettings.DefaultSignaturePolicy`. Get the topic with `subscribe: false` and subscribe after setting them, so the router never handles the topic with the defaults.
 
 ```csharp
-ITopic blocks = router.GetTopic("blocks");
+ITopic blocks = router.GetTopic("blocks", subscribe: false);
 blocks.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign;
 blocks.Validator = (sourcePeer, message) => IsValidBlock(message.Data.Span)
     ? MessageValidity.Accepted
     : MessageValidity.Rejected;
+blocks.Subscribe();
 ```
 
 The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. The signature policy decides whether published messages are signed and which received messages pass signature verification; forwarding reuses the received message unchanged. `StrictNoSign` requires a custom `GetMessageId`, whether set globally or on a topic. Both settings stay on the topic across unsubscribe and resubscribe; set them back to null to use the router defaults.
