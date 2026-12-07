@@ -31,6 +31,18 @@ jobs:
       WORKING_DIR: .
     steps:
 
+      # Runs before anything is built: a published version cannot be withdrawn, and the release tag is named after it.
+      - name: Validate version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Version $VERSION is not a valid release version."
+            exit 1
+          fi
+
       - name: Check out repository
         uses: actions/checkout@v7
         with:
@@ -143,12 +155,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "${TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Version ${TAG#v} is not a valid release version."
-            exit 1
-          fi
-          ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
-          if existing=$(gh api "$ref" --jq .object.sha 2>/dev/null); then
+          # Resolve the tag to a commit: the ref of an annotated tag holds the tag object, not the commit.
+          if existing=$(gh api -H "Accept: application/vnd.github.sha" \
+              "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" 2>/dev/null); then
             if [[ "$existing" == "$GITHUB_SHA" ]]; then
               echo "$TAG already points at $GITHUB_SHA."
             else

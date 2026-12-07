@@ -350,6 +350,53 @@ class WorkflowTests(unittest.TestCase):
         # Only the tag job may write to the repository.
         self.assertEqual(1, content.count("contents: write"))
         self.assertNotIn("continue-on-error", job)
+        self.assertIn("TAG: v${{ inputs.version }}", job)
+
+    def test_version_is_validated_before_anything_is_built(self):
+        content = (REPO / ".github/workflows/publish.yml").read_text()
+        self.assertEqual("Validate version", re.search(r"^      - name: (.+)$", content, re.M)[1])
+        step, script = workflow_step("publish.yml", "Validate version")
+        self.assertIn("VERSION: ${{ inputs.version }}", step)
+        self.assertNotIn("if:", step)
+        versions = [("1.2.3", 0), ("1.0.0-preview.51", 0), ("10.20.30-rc.1", 0),
+                    ("", 1), ("1.2", 1), ("1.2.3.4", 1), ("v1.2.3", 1), ("1.2.3-", 1), ("1.2.3+build", 1),
+                    ("1.2.3 ", 1), ("1.2.3\n", 1), ("1.2.3/../../heads/main", 1), ("1.2.3 -p:Other=1", 1)]
+        for version, code in versions:
+            with self.subTest(version=version):
+                result = subprocess.run(["bash", "-c", script], env=dict(os.environ, VERSION=version),
+                                        capture_output=True, text=True)
+                self.assertEqual(code, result.returncode, result.stderr)
+
+    def test_tag_step_creates_only_a_missing_tag(self):
+        released, other = "a" * 40, "b" * 40
+        lookup = "api -H Accept: application/vnd.github.sha repos/owner/repo/commits/refs/tags/v1.2.3"
+        create = f"api -X POST repos/owner/repo/git/refs -f ref=refs/tags/v1.2.3 -f sha={released}"
+        cases = [("missing", "", 0, [lookup, create], 0),
+                 ("creation fails", "", 7, [lookup, create], 7),
+                 ("same commit", released, 0, [lookup], 0),
+                 ("other commit", other, 0, [lookup], 0)]
+        for name, existing, create_status, calls, code in cases:
+            with self.subTest(name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                command = root / "gh"
+                command.write_text(textwrap.dedent('''\
+                    #!/bin/bash
+                    printf '%s\\n' "$*" >> "$TRACE"
+                    if [[ "$*" == *POST* ]]; then exit "$CREATE_STATUS"; fi
+                    # Like gh, print the error body and fail when the tag does not resolve.
+                    if [[ -z "$EXISTING" ]]; then echo '{"message":"No commit found"}'; exit 1; fi
+                    printf '%s' "$EXISTING"
+                    '''))
+                command.chmod(0o755)
+                env = dict(os.environ, TAG="v1.2.3", GITHUB_REPOSITORY="owner/repo", GITHUB_SHA=released,
+                           TRACE=str(root / "trace"), EXISTING=existing, CREATE_STATUS=str(create_status),
+                           PATH=directory + os.pathsep + os.environ["PATH"])
+                result = subprocess.run(["bash", "-c", workflow_step("publish.yml", "Create version tag")[1]],
+                                        env=env, capture_output=True, text=True)
+                self.assertEqual(code, result.returncode, result.stderr)
+                self.assertEqual(calls, (root / "trace").read_text().splitlines())
+                # A tag on another commit is reported and never moved.
+                self.assertEqual(existing == other, f"::warning::v1.2.3 already points at {other}" in result.stdout)
 
     def test_actual_loops_stop_before_next_suite_and_publication(self):
         for workflow in ("test.yml", "publish.yml"):
