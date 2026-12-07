@@ -126,3 +126,35 @@ jobs:
 
           dotnet nuget push **/*.nupkg --skip-duplicate \
             -k "${{ steps.login.outputs.NUGET_API_KEY }}" -s ${{ env.NUGET_SOURCE }}
+
+  tag:
+    name: Tag release
+    needs: publish
+    if: inputs.feed == 'Production'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: v${{ inputs.version }}
+    steps:
+
+      - name: Create version tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "${TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Version ${TAG#v} is not a valid release version."
+            exit 1
+          fi
+          ref="repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG"
+          if existing=$(gh api "$ref" --jq .object.sha 2>/dev/null); then
+            if [[ "$existing" == "$GITHUB_SHA" ]]; then
+              echo "$TAG already points at $GITHUB_SHA."
+            else
+              # A republished version is skipped by NuGet, so the existing tag still names the released commit.
+              echo "::warning::$TAG already points at $existing, not $GITHUB_SHA; leaving it unchanged."
+            fi
+            exit 0
+          fi
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
