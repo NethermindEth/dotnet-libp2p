@@ -337,9 +337,19 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn("continue-on-error", content)
                 if workflow == "publish.yml":
                     for name in ("NuGet login", "Publish"):
-                        step = re.search(r"^      - name: " + name + r"\n(.*?)(?=^      - name: |\Z)",
+                        step = re.search(r"^      - name: " + name + r"\n(.*?)(?=^      - name: |^  [\w-]+:|\Z)",
                                          content, re.M | re.S)[1]
                         self.assertNotIn("if:", step)  # Preserve the implicit success gate after artifact upload.
+
+    def test_publish_tags_only_production_releases_after_publishing(self):
+        content = (REPO / ".github/workflows/publish.yml").read_text()
+        job = re.search(r"^  tag:\n(.*?)(?=^  [\w-]+:|\Z)", content, re.M | re.S)[1]
+        self.assertIn("needs: publish", job)
+        self.assertIn("if: inputs.feed == 'Production'", job)
+        self.assertIn("contents: write", job)
+        # Only the tag job may write to the repository.
+        self.assertEqual(1, content.count("contents: write"))
+        self.assertNotIn("continue-on-error", job)
 
     def test_actual_loops_stop_before_next_suite_and_publication(self):
         for workflow in ("test.yml", "publish.yml"):
