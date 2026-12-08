@@ -7,7 +7,6 @@ using Nethermind.Libp2p.Core.Exceptions;
 using Microsoft.Extensions.Logging;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
-using Nethermind.Libp2p.Protocols.Ping;
 
 namespace Nethermind.Libp2p.Protocols;
 
@@ -107,22 +106,22 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
         Random.Shared.NextBytes(ping);
         ReadOnlySequence<byte> bytes = new(ping);
 
-        _logger?.LogPing(remoteAddress);
+        _logger?.LogDebug("Ping {remotePeer}", remoteAddress);
         await channel.WriteAsync(bytes);
         _logger?.LogTrace("Sent ping: {ping}", Convert.ToHexString(ping));
 
-        _logger?.ReadingPong(remoteAddress);
+        _logger?.LogTrace("Reading pong {remotePeer}", remoteAddress);
         ReadOnlySequence<byte> response = await channel.ReadAsync(PayloadLength, ReadBlockingMode.WaitAll).OrThrow();
         _logger?.LogTrace("Received pong: {ping}", Convert.ToHexString(ping));
 
-        _logger?.VerifyingPong(remoteAddress);
+        _logger?.LogTrace("Verifying pong {remotePeer}", remoteAddress);
         if (!ping[0..PayloadLength].SequenceEqual(response.ToArray()))
         {
-            _logger?.PingFailed(remoteAddress);
+            _logger?.LogWarning("Wrong response to ping from {remotePeer}", remoteAddress);
             throw new ApplicationException();
         }
 
-        _logger?.LogPinged(remoteAddress);
+        _logger?.LogDebug("Pinged {remotePeer}", remoteAddress);
     }
 
     public async Task ListenAsync(IChannel channel, ISessionContext context)
@@ -130,11 +129,11 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
         Multiaddress? remoteAddress = context.State.RemoteAddress;
         ArgumentNullException.ThrowIfNull(remoteAddress);
 
-        _logger?.PingListenStarted(remoteAddress);
+        _logger?.LogDebug("Ping listen started from {remotePeer}", remoteAddress);
 
         while (true)
         {
-            _logger?.ReadingPing(remoteAddress);
+            _logger?.LogTrace("Reading ping {remotePeer}", remoteAddress);
             ReadResult read = await channel.ReadAsync(PayloadLength, ReadBlockingMode.WaitAll);
             if (read.Result != IOResult.Ok)
             {
@@ -144,11 +143,11 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
             byte[] ping = read.Data.ToArray();
             _logger?.LogTrace("Received ping: {ping}", Convert.ToHexString(ping));
 
-            _logger?.ReturningPong(remoteAddress);
+            _logger?.LogTrace("Returning pong {remotePeer}", remoteAddress);
             await channel.WriteAsync(new ReadOnlySequence<byte>(ping));
             _logger?.LogTrace("Sent pong: {ping}", Convert.ToHexString(ping));
         }
 
-        _logger?.PingFinished(remoteAddress);
+        _logger?.LogDebug("Ping finished {remotePeer}", remoteAddress);
     }
 }

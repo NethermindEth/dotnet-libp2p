@@ -83,7 +83,7 @@ public class QuicProtocol(ILoggerFactory? loggerFactory = null) : ITransportProt
 
         context.ListenerReady(localAddr);
 
-        _logger?.ReadyToHandleConnections();
+        _logger?.LogDebug("Ready to handle connections");
 
         while (!token.IsCancellationRequested)
         {
@@ -198,7 +198,7 @@ public class QuicProtocol(ILoggerFactory? loggerFactory = null) : ITransportProt
         }
 
         await using QuicConnection connected = connection;
-        _logger?.Connected(connection.LocalEndPoint, connection.RemoteEndPoint);
+        _logger?.LogDebug("Connected {localEndPoint} --> {remoteEndPoint}", connection.LocalEndPoint, connection.RemoteEndPoint);
         using INewConnectionContext connectionContext = context.CreateConnection();
 
         await ProcessStreams(connectionContext, connection, token);
