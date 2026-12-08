@@ -49,10 +49,7 @@ public class Channel : IChannel
     public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll,
         CancellationToken token = default) => Reader.ReadAsync(length, blockingMode, token);
 
-    public ValueTask<ReadResult> ReadOwnedAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll,
-        CancellationToken token = default) => Reader.ReadOwnedAsync(length, blockingMode, token);
-
-    public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+    public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         => Writer.WriteAsync(bytes, token);
 
     public ValueTask<IOResult> WriteAsync(PooledBuffer buffer, int length, int offset = 0, CancellationToken token = default)
@@ -89,18 +86,6 @@ public class Channel : IChannel
         public async ValueTask<ReadResult> ReadAsync(int length,
             ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
         {
-            using SharedReadResult result = await Inner.ReadAsync(length, (Channels.ReadBlockingMode)blockingMode, token).ConfigureAwait(false);
-            // Legacy sequences can outlive the read without disposal. Borrowed writes already
-            // have that lifetime; pooled results must be detached before releasing their lease.
-            ReadOnlySequence<byte> data = result.IsOwned ? new(result.Sequence.ToArray()) : result.Sequence;
-            RecordRead(result);
-            return new ReadResult { Result = (IOResult)result.Result, Data = data };
-        }
-
-        [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        public async ValueTask<ReadResult> ReadOwnedAsync(int length,
-            ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
-        {
             SharedReadResult result = await Inner.ReadAsync(length, (Channels.ReadBlockingMode)blockingMode, token).ConfigureAwait(false);
             try
             {
@@ -116,13 +101,13 @@ public class Channel : IChannel
 
         private static void RecordRead(SharedReadResult result)
         {
-            if (result.Result != Channels.IOResult.Ok || result.Sequence.IsEmpty) return;
-            Libp2pMetrics.DataReceivedBytes.Add(result.Sequence.Length);
+            if (result.Result != Channels.IOResult.Ok || result.Length == 0) return;
+            Libp2pMetrics.DataReceivedBytes.Add(result.Length);
             Libp2pMetrics.DataReceivedPackets.Add(1);
         }
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
             => RecordWrite(await Inner.WriteAsync(bytes, token).ConfigureAwait(false), bytes.Length);
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]

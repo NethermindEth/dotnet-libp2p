@@ -59,7 +59,7 @@ public class ReceiveBufferTests
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(15));
         ReceiveTestChannel channel = new();
         byte[] expected = ReceiveTestChannel.Payload(513);
-        ReadOnlySequence<byte> received;
+        ReadResult received;
         await using (TcpPump pump = await TcpPump.StartAsync(listen, new IpTcpProtocol(), channel, deadline.Token))
         {
             received = await channel.ReadFragmentsAsync(data => pump.SendAsync(data, deadline.Token), expected,
@@ -68,7 +68,8 @@ public class ReceiveBufferTests
             await pump.Context.Disposed.Task.WaitAsync(deadline.Token);
         }
         channel.AssertCompactAndStable(expected);
-        Assert.That(received.ToArray(), Is.EqualTo(expected));
+        Assert.That(received.Data.ToArray(), Is.EqualTo(expected));
+        received.Dispose();
     }
 
     [TestCase(false, "eof")]
@@ -126,9 +127,12 @@ public class ReceiveBufferTests
             int[] lengths = [1, 17, capacity * 2 + 31, 3];
             firstExpected = ReceiveTestChannel.Payload(lengths.Sum() + 1, 11);
             secondExpected = ReceiveTestChannel.Payload(lengths.Sum() + 1, 29);
-            await Task.WhenAll(
+            foreach (ReadResult read in await Task.WhenAll(
                 firstChannel.ReadFragmentsAsync(data => first.SendAsync(data, deadline.Token), firstExpected, lengths, deadline.Token),
-                secondChannel.ReadFragmentsAsync(data => second.SendAsync(data, deadline.Token), secondExpected, lengths, deadline.Token));
+                secondChannel.ReadFragmentsAsync(data => second.SendAsync(data, deadline.Token), secondExpected, lengths, deadline.Token)))
+            {
+                read.Dispose();
+            }
             first.Remote.Shutdown(SocketShutdown.Send);
             second.Remote.Shutdown(SocketShutdown.Send);
             await pool.WaitForReturnAsync(deadline.Token);

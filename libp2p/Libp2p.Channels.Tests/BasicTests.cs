@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -22,8 +21,8 @@ public class BasicTests
         buffer.Dispose();
         Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(result.IsOwned, Is.True);
-        Assert.That(result.Sequence.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("abcdefgh")));
-        Assert.That(MemoryMarshal.TryGetArray(result.Memory, out ArraySegment<byte> readArray), Is.True);
+        Assert.That(result.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("abcdefgh")));
+        Assert.That(MemoryMarshal.TryGetArray(result.Data, out ArraySegment<byte> readArray), Is.True);
         Assert.That(MemoryMarshal.TryGetArray((ReadOnlyMemory<byte>)published, out ArraySegment<byte> sentArray), Is.True);
         Assert.That(readArray.Array, Is.SameAs(sentArray.Array));
         Assert.That(buffer.RefCount, Is.EqualTo(1));
@@ -46,7 +45,7 @@ public class BasicTests
         Task<IOResult> write = channel.WriteAsync(slices).AsTask();
         using ReadResult result = await channel.Reverse.ReadAsync(5);
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
-        Assert.That(result.Sequence.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("abcde")));
+        Assert.That(result.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("abcde")));
         Assert.That(firstSlice.ReadOnlyMemory.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("abc")));
         Assert.That(secondSlice.ReadOnlyMemory.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("de")));
         await channel.CloseAsync();
@@ -72,7 +71,7 @@ public class BasicTests
         using ReadResult read2 = await channel.Reverse.ReadAsync(4);
         Assert.That(await write1, Is.EqualTo(IOResult.Ok));
         Assert.That(await write2, Is.EqualTo(IOResult.Ok));
-        Assert.That(new[] { Encoding.UTF8.GetString(read1.Sequence.ToArray()), Encoding.UTF8.GetString(read2.Sequence.ToArray()) },
+        Assert.That(new[] { Encoding.UTF8.GetString(read1.ToArray()), Encoding.UTF8.GetString(read2.ToArray()) },
             Is.EquivalentTo(new[] { "abcd", "WXYZ" }));
         await channel.CloseAsync();
     }
@@ -94,7 +93,7 @@ public class BasicTests
         forwarding.Dispose();
         using ReadResult received = await destination.Reverse.ReadAsync(4);
         Assert.That(await forward, Is.EqualTo(IOResult.Ok));
-        Assert.That(received.Sequence.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("wxyz")));
+        Assert.That(received.ToArray(), Is.EqualTo(Encoding.UTF8.GetBytes("wxyz")));
         Assert.That(buffer.RefCount, Is.EqualTo(1));
         received.Dispose();
         Assert.That(buffer.RefCount, Is.Zero);
@@ -119,12 +118,12 @@ public class BasicTests
         }
 
         ValueTask<IOResult> firstWrite = buffer is null
-            ? source.WriteAsync(new ReadOnlySequence<byte>(storage), deadline.Token)
+            ? source.WriteAsync(storage, deadline.Token)
             : source.WriteAsync(buffer, data.Length, token: deadline.Token);
         using ReadResult read = await source.Reverse.ReadAsync(data.Length, token: deadline.Token);
         Assert.That(await firstWrite, Is.EqualTo(IOResult.Ok));
         buffer?.Dispose();
-        ValueTask<IOResult> busy = destination.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 }), deadline.Token);
+        ValueTask<IOResult> busy = destination.WriteAsync(new byte[] { 2 }, deadline.Token);
         ValueTask<IOResult> forwarding = read.WriteToAsync(destination, deadline.Token);
         Assert.That(forwarding.IsCompleted, Is.False);
         read.Dispose();
@@ -134,7 +133,7 @@ public class BasicTests
         using ReadResult forwarded = await destination.Reverse.ReadAsync(data.Length, token: deadline.Token);
         Assert.That(await forwarding, Is.EqualTo(IOResult.Ok));
         Assert.That(forwarded.IsOwned, Is.EqualTo(pooled));
-        Assert.That(forwarded.Memory.Equals(storage), Is.True);
+        Assert.That(forwarded.Data.Equals(storage), Is.True);
         Assert.That(forwarded.ToArray(), Is.EqualTo(data));
     }
 
@@ -143,7 +142,7 @@ public class BasicTests
     {
         Channel channel = new();
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5));
-        ValueTask<IOResult> pending = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), deadline.Token);
+        ValueTask<IOResult> pending = channel.WriteAsync(new byte[] { 1 }, deadline.Token);
         foreach (ReadResult read in new[] { ReadResult.Aborted, ReadResult.Cancelled, ReadResult.Ended })
         {
             ValueTask<IOResult> result = read.WriteToAsync(channel, deadline.Token);
@@ -168,7 +167,7 @@ public class BasicTests
         read.Dispose();
         alias.Dispose();
         Assert.That(buffer.RefCount, Is.EqualTo(1));
-        Assert.Throws<ObjectDisposedException>(() => _ = alias.Sequence);
+        Assert.Throws<ObjectDisposedException>(() => _ = alias.Data);
         await channel.CloseAsync();
     }
 }

@@ -24,19 +24,26 @@ public class IpTcpProtocol(ILoggerFactory? loggerFactory = null) : ITransportPro
     private readonly ILogger? _logger = loggerFactory?.CreateLogger<IpTcpProtocol>();
     private static Multiaddress ToTcpMultiAddress(IPAddress a, PeerId peerId) => Multiaddress.Decode($"/{(a.AddressFamily is AddressFamily.InterNetwork ? "ip4" : "ip6")}/{a}/tcp/0/p2p/{peerId}");
 
-    internal static async ValueTask<bool> SendAllAsync(Socket socket, ReadOnlySequence<byte> data, CancellationToken token = default)
+    internal static async ValueTask<bool> SendAllAsync(Socket socket, ReadResult read, CancellationToken token = default)
     {
-        int length = checked((int)data.Length);
+        int length = read.Length;
         if (length is 0)
         {
             return socket.Connected;
         }
 
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(length);
+        // A lease keeps pooled bytes unchanged until the send completes. Borrowed bytes belong to
+        // a writer whose write has already completed, so they are copied before the first await.
+        byte[]? copy = read.IsOwned ? null : ArrayPool<byte>.Shared.Rent(length);
         try
         {
-            data.CopyTo(buffer);
-            ReadOnlyMemory<byte> remaining = buffer.AsMemory(0, length);
+            ReadOnlyMemory<byte> remaining = read.Data;
+            if (copy is not null)
+            {
+                remaining.CopyTo(copy);
+                remaining = copy.AsMemory(0, length);
+            }
+
             while (!remaining.IsEmpty)
             {
                 int sent = await socket.SendAsync(remaining, SocketFlags.None, token);
@@ -52,7 +59,7 @@ public class IpTcpProtocol(ILoggerFactory? loggerFactory = null) : ITransportPro
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            if (copy is not null) ArrayPool<byte>.Shared.Return(copy);
         }
     }
 
@@ -258,8 +265,8 @@ public class IpTcpProtocol(ILoggerFactory? loggerFactory = null) : ITransportPro
 
             async Task<bool> SendAsync()
             {
-                await foreach (ReadResult read in channel.ReadAllOwnedAsync(lifetime.Token))
-                    if (!await SendAllAsync(client, read.Data, lifetime.Token)) return false;
+                await foreach (ReadResult read in channel.ReadAllAsync(lifetime.Token))
+                    if (!await SendAllAsync(client, read, lifetime.Token)) return false;
                 return true;
             }
         }

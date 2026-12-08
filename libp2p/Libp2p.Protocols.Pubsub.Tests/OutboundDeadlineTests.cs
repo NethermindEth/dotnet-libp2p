@@ -140,10 +140,10 @@ public class OutboundDeadlineTests
         TestChannel channel = new();
         int disconnects = 0;
         PubsubRouter.PubsubPeer peer = router.OutboundConnection(TestPeers.Multiaddr(1), PubsubRouter.FloodsubProtocolVersion,
-            new TaskCompletionSource().Task, (frame, token) => channel.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(frame), token),
+            new TaskCompletionSource().Task, (frame, token) => channel.WriteAsync(frame, token),
             channel.AbortAsync, () => { Interlocked.Increment(ref disconnects); return Task.CompletedTask; })!;
         peer.Send(new Dto.Rpc { Publish = { new Dto.Message { Data = Google.Protobuf.ByteString.CopyFrom(new byte[4096]) } } });
-        ReadResult read = await channel.Reverse().ReadAsync(1, token: Deadline);
+        using ReadResult read = await channel.Reverse().ReadAsync(1, token: Deadline);
         Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(router.OutboundUsage.Entries, Is.EqualTo(1));
         clock.Advance(TimeSpan.FromMilliseconds(100));

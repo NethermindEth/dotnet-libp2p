@@ -23,7 +23,7 @@ new byte[] { 1, 2, 3, 4 }.CopyTo(buffer.Memory);
 Task<IOResult> writing = channel.WriteAsync(buffer, 4).AsTask();
 using ReadResult read = await channel.Reverse.ReadAsync(4);
 await writing;
-Console.WriteLine(read.Sequence.Length);
+Console.WriteLine(read.Length);
 ```
 
 Published bytes must remain unchanged while readers retain them. A write completing means
@@ -33,12 +33,15 @@ returning, including while a write waits behind another publication.
 
 ## Reading and forwarding
 
-`ReadAsync` returns a disposable `ReadResult`. `Sequence` works for every result. `Memory`
-and `Data` expose contiguous results; a segmented borrowed result must use `Sequence`.
-A single owned chunk is read without copying. An owned `WaitAll` spanning publications
-accumulates into contiguous pooled storage, growing with bytes received rather than a
-potentially large requested length. Borrowed sequence writes remain segmented without
-copying. An atomic multi-slice write coalesces its inputs into one pooled publication.
+`ReadAsync` returns a disposable `ReadResult` whose bytes are always one contiguous region:
+`Data` is its `ReadOnlyMemory<byte>`, `Span` the same bytes as a span, and `Length` their
+count. Dispose the result once the bytes are no longer used. Pooled bytes are valid only
+until then.
+
+A read served by one publication is not copied, whether that publication was pooled or
+borrowed. A `WaitAll` read spanning several publications is joined into pooled storage,
+which grows with the bytes received rather than with a potentially large requested
+length. An atomic multi-slice write is joined into one pooled publication the same way.
 
 ```csharp
 using ReadResult read = await incoming.ReadAsync(length, token: token);
@@ -50,7 +53,13 @@ enumerator advances or is disposed. Use `WriteToAsync` to forward either borrowe
 pooled bytes. The destination takes its own lease on pooled data before the call returns.
 Use `ToSlice()` when you need to keep a pooled read beyond its iteration.
 
-Custom readers can return `ReadResult.Ok(sequence)` for stable borrowed storage.
+`WriteAsync(ReadOnlyMemory<byte>)` publishes borrowed bytes without copying them. Their
+storage must stay unchanged after the write completes, because a reader can still hold
+it. Publish storage that is reused through the pooled overloads instead. A buffer or
+slice never converts to memory implicitly, so passing one to a writer selects a pooled
+overload.
+
+Custom readers can return `ReadResult.Ok(memory)` for stable borrowed storage.
 To return pooled data, pass a slice to `ReadResult.FromOwnedSlice(buffer[..length])`.
 This transfers the slice lease to the result. The reader can dispose its root buffer,
 and the consumer releases the slice by disposing the result.
@@ -88,23 +97,26 @@ This bounds receive-buffer amplification from tiny fragments. It does not impose
 memory limit: consumers retaining reads, message limits, and active receive buffers still
 contribute to memory use.
 
-## Libp2p compatibility
+## Libp2p adapter
 
-`Nethermind.Libp2p.Core.Channel` adapts this engine to existing libp2p types and metrics.
-Existing `ReadAsync` returns stable, indefinitely retainable sequences: borrowed data passes
-through unchanged; pooled data is copied before its lease is released. `ReadOwnedAsync`
-returns a disposable Core `ReadResult` without that compatibility copy. Core framing helpers
-and `ChannelStream` use owned reads internally. `ReadAllOwnedAsync` scopes each result to
-its iteration. Custom channels that implement only the original API continue to work through
-default fallbacks; custom pooled writers should implement the ownership overloads to avoid
-compatibility copies.
+`Nethermind.Libp2p.Core.Channel` adapts this engine to libp2p's types, framing helpers,
+and metrics. Its `ReadAsync` returns a Core `ReadResult` with the same contract: one
+contiguous region that is valid until the result is disposed. `ReadAllAsync` scopes each
+result to its iteration. Core framing helpers and `ChannelStream` release their reads
+themselves.
 
 ```csharp
 using Nethermind.Libp2p.Core;
 
-using ReadResult read = await channel.ReadOwnedAsync(length);
-ReadOnlySequence<byte> data = read.OrThrow();
+using ReadResult read = await channel.ReadAsync(length);
+ReadOnlyMemory<byte> data = read.OrThrow();
 // Consume data before read is disposed.
 ```
+
+Awaiting `channel.ReadAsync(length).OrThrow()` instead releases the read and returns bytes
+that outlive it, copying pooled bytes first.
+
+A custom writer only has to implement `WriteAsync(ReadOnlyMemory<byte>)`. The pooled
+overloads then pass it a detached copy; implement them to keep pooled writes copy-free.
 
 The [transport benchmark](../Libp2p.Transport.Benchmarks/README.md) measures local TCP and QUIC throughput.

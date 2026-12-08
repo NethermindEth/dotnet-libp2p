@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
@@ -103,15 +102,15 @@ public class RequestResponseReadTests
             Assert.That(await channel.NextReadAsync(), Is.EqualTo(1));
             if (stage == 1)
             {
-                await wire.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0x80 }));
+                await wire.Reverse.WriteAsync(new byte[] { 0x80 });
                 Assert.That(await channel.NextReadAsync(), Is.EqualTo(1));
             }
             if (stage >= 2)
             {
-                await wire.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 5 }));
+                await wire.Reverse.WriteAsync(new byte[] { 5 });
                 Assert.That(await channel.NextReadAsync(), Is.EqualTo(5));
                 if (stage == 3)
-                    await wire.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0x0a, 3, (byte)'a' }));
+                    await wire.Reverse.WriteAsync(new byte[] { 0x0a, 3, (byte)'a' });
             }
             Assert.That(channel.ReadToken.CanBeCanceled, Is.True);
             Assert.That(channel.TokenAccesses, Is.EqualTo(1));
@@ -152,16 +151,16 @@ public class RequestResponseReadTests
         {
             await channel.NextReadAsync();
             byte[] payload = new StringValue { Value = new string('a', 130) }.ToByteArray();
-            await wire.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { (byte)(payload.Length | 0x80) }));
+            await wire.Reverse.WriteAsync(new byte[] { (byte)(payload.Length | 0x80) });
             await channel.NextReadAsync();
             clock.Advance(TimeSpan.FromSeconds(4));
-            await wire.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }));
+            await wire.Reverse.WriteAsync(new byte[] { 1 });
             Assert.That(await channel.NextReadAsync(), Is.EqualTo(payload.Length));
             clock.Advance(TimeSpan.FromSeconds(4));
-            await wire.Reverse.WriteAsync(new ReadOnlySequence<byte>(payload.AsMemory(0, 2)));
+            await wire.Reverse.WriteAsync(payload.AsMemory(0, 2));
             if (complete)
             {
-                await wire.Reverse.WriteAsync(new ReadOnlySequence<byte>(payload.AsMemory(2)));
+                await wire.Reverse.WriteAsync(payload.AsMemory(2));
                 await exchange.WaitAsync(TestTimeout);
                 clock.Advance(ReadTimeout);
             }
@@ -531,7 +530,7 @@ public class RequestResponseReadTests
             if (ThrowCancellation) return WaitForCancellationAsync(token);
             return ReadFailure is { } failure ? ValueTask.FromException<ReadResult>(failure) : inner.ReadAsync(length, blockingMode, token);
         }
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => inner.WriteAsync(bytes, token);
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => inner.WriteAsync(bytes, token);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => inner.WriteEofAsync(token);
         public ValueTask CloseAsync() => inner.CloseAsync();
         public ValueTask AbortAsync() => inner.AbortAsync();

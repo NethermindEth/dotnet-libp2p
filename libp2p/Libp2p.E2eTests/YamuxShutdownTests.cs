@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using Google.Protobuf;
@@ -135,10 +134,10 @@ public class YamuxShutdownTests
         byte[] bytes = new byte[600 * 1024];
         new Random(392).NextBytes(bytes);
         Task<byte[]> receive = ReadBytes(peer.Channel, bytes.Length, pair.Token);
-        Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(bytes), pair.Token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await app.WriteAsync(bytes, pair.Token), Is.EqualTo(IOResult.Ok));
         Assert.That(await receive.WaitAsync(pair.Token), Is.EqualTo(bytes));
         receive = ReadBytes(app, bytes.Length, pair.Token);
-        Assert.That(await peer.Channel.WriteAsync(new ReadOnlySequence<byte>(bytes), pair.Token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await peer.Channel.WriteAsync(bytes, pair.Token), Is.EqualTo(IOResult.Ok));
         Assert.That(await receive.WaitAsync(pair.Token), Is.EqualTo(bytes));
         Assert.That(pair.Sessions[target].Closed.IsCancellationRequested, Is.False);
 
@@ -225,7 +224,7 @@ public class YamuxShutdownTests
         byte[] bytes = new byte[YamuxProtocol.ProtocolInitialWindowSize + 17];
         new Random(391).NextBytes(bytes);
         Task<byte[]> receive = ReadBytes(peer.Channel, bytes.Length, pair.Token);
-        Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(bytes), pair.Token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await app.WriteAsync(bytes, pair.Token), Is.EqualTo(IOResult.Ok));
         Task waiting = pair.Muxers[target].Logger.CreditWaiting.Task;
         await Task.WhenAny(waiting, receive).WaitAsync(pair.Token);
         Assert.That(waiting.IsCompleted, Is.True, "The production pump must wait for credit before completing this transfer.");
@@ -248,7 +247,7 @@ public class YamuxShutdownTests
         using MemoryStream bytes = new();
         while (bytes.Length < count)
         {
-            ReadResult read = await channel.ReadAsync(count - (int)bytes.Length, ReadBlockingMode.WaitAny, token);
+            using ReadResult read = await channel.ReadAsync(count - (int)bytes.Length, ReadBlockingMode.WaitAny, token);
             Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
             bytes.Write(read.Data.ToArray());
         }
@@ -342,13 +341,13 @@ public class YamuxShutdownTests
             BinaryPrimitives.WriteInt16BigEndian(bytes.AsSpan(2), flags);
             BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(4), stream);
             BinaryPrimitives.WriteInt32BigEndian(bytes.AsSpan(8), length);
-            Assert.That(await inner.WriteAsync(new ReadOnlySequence<byte>(bytes), token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await inner.WriteAsync(bytes, token), Is.EqualTo(IOResult.Ok));
         }
         public async Task WaitFrame(byte type, short flags, int length, CancellationToken token)
         {
             while (await _written.Reader.ReadAsync(token) != (type, flags, length)) { }
         }
-        public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             byte[] header = bytes.Slice(0, 12).ToArray();
             int stream = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(4));
@@ -357,7 +356,7 @@ public class YamuxShutdownTests
             if (header[1] == 1 && SuppressCredit)
             {
                 BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(8), 0);
-                bytes = new ReadOnlySequence<byte>(header);
+                bytes = header;
             }
             if (stream != 0 && (flags & 1) != 0) LastOpenedStream = stream;
             if (header[1] == 0) _sent.AddOrUpdate(stream, length, (_, count) => count + length);

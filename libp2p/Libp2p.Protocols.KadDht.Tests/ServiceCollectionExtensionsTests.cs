@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using System;
-using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
@@ -368,7 +367,7 @@ public class ServiceCollectionExtensionsTests
         var context = Substitute.For<ISessionContext>();
         context.State.Returns(new State());
         Task listen = protocol.ListenAsync(channel.Reverse, context);
-        Task write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 })).AsTask();
+        Task write = channel.WriteAsync(new byte[] { 2 }).AsTask();
 
         Assert.ThrowsAsync<InvalidDataException>(async () =>
             await listen.WaitAsync(TimeSpan.FromSeconds(2)));

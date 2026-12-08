@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
@@ -46,7 +45,7 @@ public class YamuxAdmissionTests
         Assert.That((await app.ReadAsync(3, token: h.Token).OrThrow()).ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
         await h.Send(Data(id, 2), [4, 5]);
         Assert.That((await app.ReadAsync(2, token: h.Token).OrThrow()).ToArray(), Is.EqualTo(new byte[] { 4, 5 }));
-        Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 6, 7 }), h.Token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await app.WriteAsync(new byte[] { 6, 7 }, h.Token), Is.EqualTo(IOResult.Ok));
         var reply = await h.Next();
         Assert.That(reply.Header.Type, Is.EqualTo(YamuxHeaderType.Data));
         Assert.That(reply.Payload, Is.EqualTo(new byte[] { 6, 7 }));
@@ -60,6 +59,7 @@ public class YamuxAdmissionTests
         {
             Assert.That(final.Result, Is.EqualTo(IOResult.Ok));
             Assert.That(final.Data.ToArray(), Is.EqualTo(new byte[] { 8 }));
+            final.Dispose();
             final = await app.ReadAsync(1, token: h.Token);
         }
         Assert.That(final.Result, Is.EqualTo(finBeforeLoss ? IOResult.Ended : IOResult.Aborted));
@@ -209,7 +209,7 @@ public class YamuxAdmissionTests
         }
         await h.Send(Data(id, length));
         for (int i = 0; i < length; i++)
-            Assert.That(await h.Remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { (byte)i }), h.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await h.Remote.WriteAsync(new byte[] { (byte)i }, h.Token), Is.EqualTo(IOResult.Ok));
         await h.Ping();
     }
 
@@ -241,7 +241,7 @@ public class YamuxAdmissionTests
         int allowance = YamuxProtocol.ProtocolInitialWindowSize + openingDelta;
         byte[] bytes = new byte[allowance + 17];
         new Random(391).NextBytes(bytes);
-        Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(bytes), h.Token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await app.WriteAsync(bytes, h.Token), Is.EqualTo(IOResult.Ok));
         List<byte> received = [];
         while (received.Count < allowance)
         {
@@ -304,7 +304,7 @@ public class YamuxAdmissionTests
             else
             {
                 Assert.That((await h.Next()).Header.Flags, Is.EqualTo(YamuxHeaderFlags.Syn));
-                Assert.That(await app.Reverse().WriteAsync(new ReadOnlySequence<byte>(new byte[] { 9 }), h.Token), Is.EqualTo(IOResult.Ok));
+                Assert.That(await app.Reverse().WriteAsync(new byte[] { 9 }, h.Token), Is.EqualTo(IOResult.Ok));
                 Assert.That((await h.Next()).Payload, Is.EqualTo(new byte[] { 9 }));
                 Assert.ThrowsAsync<ChannelClosedException>(async () => await queued.Task.WaitAsync(h.Token));
             }
@@ -339,7 +339,7 @@ public class YamuxAdmissionTests
         else if (removal == Removal.Idle)
         {
             IChannel app = h.Apps[^1].Reverse();
-            Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(new byte[262145]), h.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await app.WriteAsync(new byte[262145], h.Token), Is.EqualTo(IOResult.Ok));
             int sent = 0;
             while (sent < 262144) sent += (await h.Next()).Header.Length;
             await h.Log.Wait("Waiting for remote window credit", h.Token);
@@ -432,7 +432,7 @@ public class YamuxAdmissionTests
             {
                 while (true)
                 {
-                    ReadResult read = await Remote.ReadAsync(12, token: Token);
+                    using ReadResult read = await Remote.ReadAsync(12, token: Token);
                     if (read.Result != IOResult.Ok) break;
                     YamuxHeader header = YamuxHeader.FromBytes(read.Data.ToArray());
                     byte[] payload = header.Type == YamuxHeaderType.Data && header.Length > 0
@@ -449,15 +449,15 @@ public class YamuxAdmissionTests
             YamuxHeader.ToBytes(bytes, ref header);
             // Teardown may race the sender's continuation after consuming this header.
             // The expected GoAway and bounded completion below prove its receipt.
-            await Remote.WriteAsync(new ReadOnlySequence<byte>(bytes), Token);
+            await Remote.WriteAsync(bytes, Token);
         }
         public async Task Send(YamuxHeader header, byte[]? payload = null)
         {
             byte[] bytes = new byte[12];
             YamuxHeader.ToBytes(bytes, ref header);
-            Assert.That(await Remote.WriteAsync(new ReadOnlySequence<byte>(bytes), Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await Remote.WriteAsync(bytes, Token), Is.EqualTo(IOResult.Ok));
             if (payload is { Length: > 0 })
-                Assert.That(await Remote.WriteAsync(new ReadOnlySequence<byte>(payload), Token), Is.EqualTo(IOResult.Ok));
+                Assert.That(await Remote.WriteAsync(payload, Token), Is.EqualTo(IOResult.Ok));
         }
         public async Task<(YamuxHeader Header, byte[] Payload)> Next() => await _frames.Reader.ReadAsync(Token);
         public async Task OpenInbound(int id)
@@ -511,7 +511,7 @@ public class YamuxAdmissionTests
             if (length != 12) PayloadReturned.TrySetResult();
             return result;
         }
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => Inner.WriteAsync(bytes, token);
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => Inner.WriteAsync(bytes, token);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => Inner.WriteEofAsync(token);
         public ValueTask CloseAsync() => Inner.CloseAsync();
         public ValueTask AbortAsync() => Inner.AbortAsync();

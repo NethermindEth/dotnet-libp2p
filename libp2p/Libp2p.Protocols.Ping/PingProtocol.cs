@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using Nethermind.Libp2p.Core.Exceptions;
 using Microsoft.Extensions.Logging;
@@ -104,18 +103,18 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
     {
         byte[] ping = new byte[PayloadLength];
         Random.Shared.NextBytes(ping);
-        ReadOnlySequence<byte> bytes = new(ping);
 
         _logger?.LogDebug("Ping {remotePeer}", remoteAddress);
-        await channel.WriteAsync(bytes);
+        await channel.WriteAsync(ping);
         _logger?.LogTrace("Sent ping: {ping}", Convert.ToHexString(ping));
 
         _logger?.LogTrace("Reading pong {remotePeer}", remoteAddress);
-        ReadOnlySequence<byte> response = await channel.ReadAsync(PayloadLength, ReadBlockingMode.WaitAll).OrThrow();
+        using ReadResult read = await channel.ReadAsync(PayloadLength, ReadBlockingMode.WaitAll);
+        ReadOnlyMemory<byte> response = read.OrThrow();
         _logger?.LogTrace("Received pong: {ping}", Convert.ToHexString(ping));
 
         _logger?.LogTrace("Verifying pong {remotePeer}", remoteAddress);
-        if (!ping[0..PayloadLength].SequenceEqual(response.ToArray()))
+        if (!response.Span.SequenceEqual(ping))
         {
             _logger?.LogWarning("Wrong response to ping from {remotePeer}", remoteAddress);
             throw new ApplicationException();
@@ -134,7 +133,7 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
         while (true)
         {
             _logger?.LogTrace("Reading ping {remotePeer}", remoteAddress);
-            ReadResult read = await channel.ReadAsync(PayloadLength, ReadBlockingMode.WaitAll);
+            using ReadResult read = await channel.ReadAsync(PayloadLength, ReadBlockingMode.WaitAll);
             if (read.Result != IOResult.Ok)
             {
                 break;
@@ -144,7 +143,7 @@ public class PingProtocol : ISessionProtocol, IOutboundStreamLimited
             _logger?.LogTrace("Received ping: {ping}", Convert.ToHexString(ping));
 
             _logger?.LogTrace("Returning pong {remotePeer}", remoteAddress);
-            await channel.WriteAsync(new ReadOnlySequence<byte>(ping));
+            await channel.WriteAsync(ping);
             _logger?.LogTrace("Sent pong: {ping}", Convert.ToHexString(ping));
         }
 

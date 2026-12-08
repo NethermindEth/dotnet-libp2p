@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 
 namespace Nethermind.Libp2p.Channels;
@@ -19,6 +18,7 @@ public interface IChannel : IReader, IWriter
 
 public interface IReader
 {
+    /// <summary>Reads contiguous bytes. Dispose the result once its data is no longer used.</summary>
     ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default);
 
     /// <summary>Reads chunks whose leases remain valid until the enumerator advances or is disposed.</summary>
@@ -45,7 +45,7 @@ public interface IWriter
     /// stays pending until consumed or discarded by teardown; the token no longer bounds that wait.
     /// The same delivery semantics apply to owned writes.
     /// </remarks>
-    ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default);
+    ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default);
 
     /// <summary>Writes a retained region without taking ownership of the caller's lease.</summary>
     /// <remarks>The channel retains its own lease before returning. Published bytes must not be mutated while readers retain them.</remarks>

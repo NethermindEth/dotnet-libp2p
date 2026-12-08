@@ -119,10 +119,9 @@ public sealed class PooledBuffer : IMemoryOwner<byte>
         }
     }
 
+    // No implicit memory conversion: passing a buffer to a writer must select an owned overload.
     public static implicit operator Span<byte>(PooledBuffer buffer) => buffer.Span;
     public static implicit operator ReadOnlySpan<byte>(PooledBuffer buffer) => buffer.ReadOnlySpan;
-    public static implicit operator Memory<byte>(PooledBuffer buffer) => buffer.Memory;
-    public static implicit operator ReadOnlyMemory<byte>(PooledBuffer buffer) => buffer.ReadOnlyMemory;
 
     /// <summary>A retained region with its own independently disposable lease.</summary>
     public sealed class Slice : IMemoryOwner<byte>
@@ -186,7 +185,5 @@ public sealed class PooledBuffer : IMemoryOwner<byte>
 
         public static implicit operator Span<byte>(Slice slice) => slice.Span;
         public static implicit operator ReadOnlySpan<byte>(Slice slice) => slice.ReadOnlySpan;
-        public static implicit operator Memory<byte>(Slice slice) => slice.Memory;
-        public static implicit operator ReadOnlyMemory<byte>(Slice slice) => slice.ReadOnlyMemory;
     }
 }

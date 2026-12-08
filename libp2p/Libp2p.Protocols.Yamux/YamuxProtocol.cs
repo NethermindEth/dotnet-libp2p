@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols.Yamux;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -333,9 +332,9 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
                 if (header is { Type: YamuxHeaderType.Data, Length: not 0 })
                 {
                     int available = stream.LocalWindow.Available;
-                    using ReadResult data = await channel.ReadOwnedAsync(header.Length);
+                    using ReadResult data = await channel.ReadAsync(header.Length);
 
-                    bool spent = stream.LocalWindow.TrySpend((int)data.OrThrow().Length);
+                    bool spent = stream.LocalWindow.TrySpend(data.OrThrow().Length);
                     if (!spent)
                     {
                         _logger?.LogDebug("Ctx({ctx}), stream {stream id}: Local window spent out of budget", session.Id, header.StreamID);
@@ -372,7 +371,7 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
 
             async Task DeliverAsync(IChannel upChannel, ReadResult payload, string sessionId, int streamId)
             {
-                int length = (int)payload.Data.Length;
+                int length = payload.Length;
                 IOResult result;
                 try
                 {
@@ -395,8 +394,8 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
                 int remaining = discarded.Length;
                 while (remaining > 0)
                 {
-                    using ReadResult data = await channel.ReadOwnedAsync(remaining, ReadBlockingMode.WaitAny, payloadTimeout.Token);
-                    remaining -= (int)data.OrThrow().Length;
+                    using ReadResult data = await channel.ReadAsync(remaining, ReadBlockingMode.WaitAny, payloadTimeout.Token);
+                    remaining -= data.OrThrow().Length;
                 }
             }
 
@@ -473,9 +472,9 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
                             _logger?.LogDebug("Ctx({ctx}), stream {stream id}: New stream request acknowledged", contextId, streamId);
                         }
 
-                        await foreach (ReadResult read in upChannel.ReadAllOwnedAsync())
+                        await foreach (ReadResult read in upChannel.ReadAllAsync())
                         {
-                            ReadOnlySequence<byte> upData = read.Data;
+                            ReadOnlyMemory<byte> upData = read.Data;
                             _logger?.LogDebug("Ctx({ctx}), stream {stream id}: Receive from upchannel, length={length}", contextId, streamId, upData.Length);
 
                             for (int i = 0; i < upData.Length;)
@@ -483,7 +482,7 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
                                 if (state.RemoteWindow.Available == 0)
                                     _logger?.LogTrace("Ctx({ctx}), stream {stream id}: Waiting for remote window credit", contextId, streamId);
                                 int sendingSize = await state.RemoteWindow.SpendOrWait(
-                                    Math.Min(maxDataFrameLength, (int)upData.Length - i), state.OutboundCancellation);
+                                    Math.Min(maxDataFrameLength, upData.Length - i), state.OutboundCancellation);
 
                                 _logger?.LogDebug("Ctx({ctx}), stream {stream id}: Remote window spend {sendingSize}", contextId, streamId, sendingSize);
 
@@ -556,7 +555,7 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
                 {
                     // Cancellation can abort the stream after the outbound pump has already sent FIN.
                     if (!outboundFinSent || state.OutboundCancellation.IsCancellationRequested ||
-                        (await upChannel.ReadAsync(0, ReadBlockingMode.DoNotWait)).Result != IOResult.Aborted)
+                        !await IsAbortedAsync(upChannel))
                         return;
 
                     using CancellationTokenSource resetTimeout = new(ControlTimeout, _timeProvider);
@@ -731,10 +730,16 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
         }
     }
 
+    private static async ValueTask<bool> IsAbortedAsync(IChannel channel)
+    {
+        using ReadResult status = await channel.ReadAsync(0, ReadBlockingMode.DoNotWait);
+        return status.Result == IOResult.Aborted;
+    }
+
     private async ValueTask<YamuxHeader> ReadHeaderAsync(string contextId, IReader reader, CancellationToken token = default)
     {
-        using ReadResult read = await reader.ReadOwnedAsync(HeaderLength, token: token);
-        YamuxHeader header = YamuxHeader.FromBytes(read.OrThrow());
+        using ReadResult read = await reader.ReadAsync(HeaderLength, token: token);
+        YamuxHeader header = YamuxHeader.FromBytes(read.OrThrow().Span);
         _logger?.LogTrace("Ctx({ctx}), stream {stream id}: Receive type={type} flags={flags} length={length}", contextId, header.StreamID, header.Type, header.Flags, header.Length);
         return header;
     }
@@ -745,7 +750,7 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
         YamuxHeader.ToBytes(headerBuffer, ref header);
 
         _logger?.LogTrace("Ctx({ ctx}), stream {stream id}: Send type={type} flags={flags} length={length}", contextId, header.StreamID, header.Type, header.Flags, header.Length);
-        await writer.WriteAsync(new ReadOnlySequence<byte>(headerBuffer), token).OrThrow();
+        await writer.WriteAsync(headerBuffer, token).OrThrow();
     }
 
     /// <summary>
@@ -753,23 +758,23 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
     /// that the transport can retain beyond the application read's iteration.
     /// </summary>
     private ValueTask WriteDataFrameAsync(string contextId, IWriter writer, int streamId,
-        ReadOnlySequence<byte> payload, CancellationToken token)
+        ReadOnlyMemory<byte> payload, CancellationToken token)
     {
         YamuxHeader header = new()
         {
             Type = YamuxHeaderType.Data,
             StreamID = streamId,
-            Length = (int)payload.Length
+            Length = payload.Length
         };
         int frameLength = HeaderLength + header.Length;
         using PooledBuffer? pooled = header.Length >= MinimumPooledPayloadSize ? PooledBuffer.Rent(frameLength) : null;
         Memory<byte> frame = pooled is null ? new byte[frameLength] : pooled.Memory;
         YamuxHeader.ToBytes(frame.Span, ref header);
-        payload.CopyTo(frame.Span[HeaderLength..]);
+        payload.Span.CopyTo(frame.Span[HeaderLength..]);
 
         _logger?.LogTrace("Ctx({ ctx}), stream {stream id}: Send type={type} flags={flags} length={length}", contextId, header.StreamID, header.Type, header.Flags, header.Length);
         return (pooled is null
-            ? writer.WriteAsync(new ReadOnlySequence<byte>(frame), token)
+            ? writer.WriteAsync(frame, token)
             : writer.WriteAsync(pooled, frameLength, token: token)).OrThrow();
     }
 

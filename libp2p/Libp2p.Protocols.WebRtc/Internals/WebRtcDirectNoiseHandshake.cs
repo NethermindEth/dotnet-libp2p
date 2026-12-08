@@ -7,7 +7,6 @@ using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Core.Exceptions;
 using NoiseHandshakePayload = Nethermind.Libp2p.Protocols.Noise.Dto.NoiseHandshakePayload;
 using Noise;
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
@@ -144,7 +143,7 @@ internal static class WebRtcDirectNoiseHandshake
         byte[] frame = new byte[2 + length];
         BinaryPrimitives.WriteUInt16BigEndian(frame, (ushort)length);
         buffer.AsSpan(0, length).CopyTo(frame.AsSpan(2));
-        IOResult result = await channel.WriteAsync(new ReadOnlySequence<byte>(frame), token);
+        IOResult result = await channel.WriteAsync(frame, token);
         if (result != IOResult.Ok)
         {
             throw new InvalidOperationException($"Noise handshake write failed: {result}");
@@ -153,24 +152,17 @@ internal static class WebRtcDirectNoiseHandshake
 
     private static async Task<byte[]> ReadFramedAsync(IChannel channel, CancellationToken token)
     {
-        ReadResult lenResult = await channel.ReadAsync(2, ReadBlockingMode.WaitAll, token);
-        if (lenResult.Result != IOResult.Ok)
-            throw new InvalidOperationException($"Noise handshake read failed: {lenResult.Result}");
-
-        int length = BinaryPrimitives.ReadUInt16BigEndian(lenResult.Data.ToArray());
-        byte[] buf = new byte[length];
-        int offset = 0;
-
-        while (offset < length)
+        int length;
+        using (ReadResult prefix = await channel.ReadAsync(2, ReadBlockingMode.WaitAll, token))
         {
-            ReadResult chunk = await channel.ReadAsync(length - offset, ReadBlockingMode.WaitAll, token);
-            if (chunk.Result != IOResult.Ok)
-                throw new InvalidOperationException($"Noise handshake read failed: {chunk.Result}");
-            byte[] bytes = chunk.Data.ToArray();
-            bytes.CopyTo(buf, offset);
-            offset += bytes.Length;
+            if (prefix.Result != IOResult.Ok)
+                throw new InvalidOperationException($"Noise handshake read failed: {prefix.Result}");
+            length = BinaryPrimitives.ReadUInt16BigEndian(prefix.Span);
         }
 
-        return buf;
+        using ReadResult frame = await channel.ReadAsync(length, ReadBlockingMode.WaitAll, token);
+        if (frame.Result != IOResult.Ok)
+            throw new InvalidOperationException($"Noise handshake read failed: {frame.Result}");
+        return frame.Data.ToArray();
     }
 }

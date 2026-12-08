@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.DependencyInjection;
 using Nethermind.Libp2p.Core;
@@ -77,7 +76,7 @@ public class ProtocolLifetimeTests
             await send;
             IChannel remote = listenerReceivesEof ? transport.Reverse : transport;
             if (prefixBytes != 0)
-                await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0, 32 }.AsMemory(0, prefixBytes)), lifetime.Token);
+                await remote.WriteAsync(new byte[] { 0, 32 }.AsMemory(0, prefixBytes), lifetime.Token);
             await remote.WriteEofAsync(lifetime.Token);
             await Task.WhenAll(listen, dial).WaitAsync(lifetime.Token);
             IChannel receiver = listenerReceivesEof ? listenerUp.Reverse : dialerUp.Reverse;
@@ -129,7 +128,7 @@ public class ProtocolLifetimeTests
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
             => inner.ReadAsync(length, blockingMode, token);
 
-        public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             if (bytes.Length <= 1) return await inner.WriteAsync(bytes, token);
             IOResult first = await inner.WriteAsync(bytes.Slice(0, 1), token);

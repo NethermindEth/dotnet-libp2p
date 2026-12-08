@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Nethermind.Libp2p.Core.Exceptions;
 
 namespace Nethermind.Libp2p.Core.Tests;
@@ -31,7 +30,7 @@ public class BoundedLineTests
             Assert.ThrowsAsync<ChannelClosedException>(async () => await read.WaitAsync(TimeSpan.FromSeconds(2)));
             // The cancelled operation relinquishes the reader, allowing another read to proceed.
             Task<ReadResult> next = channel.ReadAsync(1).AsTask();
-            await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 42 }));
+            await channel.Reverse.WriteAsync(new byte[] { 42 });
             Assert.That((await next).Data.ToArray(), Is.EqualTo(new byte[] { 42 }));
         }
         finally
@@ -72,7 +71,7 @@ public class BoundedLineTests
         {
             Lengths.Add(length);
             Assert.That(length, Is.EqualTo(1), "The payload must never be requested.");
-            return ValueTask.FromResult(ReadResult.Ok(new ReadOnlySequence<byte>(_prefix.AsMemory(_offset++, 1))));
+            return ValueTask.FromResult(ReadResult.Ok(_prefix.AsMemory(_offset++, 1)));
         }
     }
 }
