@@ -74,6 +74,38 @@ public class TopicPolicyTests
     }
 
     [Test]
+    public void SignaturePolicy_StrictSignTopicUnderAStrictNoSignRouterDeliversSignedMessages()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        ITopic topic = router.GetTopic(Signed);
+        topic.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictSign;
+        List<byte[]> deliveries = [];
+        topic.OnMessage += (_, data) => deliveries.Add(data);
+
+        router.OnRpc(TestPeers.PeerId(1), new Rpc().WithMessages(Signed, 1, TestPeers.PeerId(3).Bytes, [1], TestPeers.Identity(3)));
+
+        Assert.That(deliveries, Is.EqualTo(new[] { new byte[] { 1 } }));
+    }
+
+    [Test]
+    public async Task Publish_SignsOnAStrictSignTopicUnderAStrictNoSignRouter()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        router.GetTopic(Signed, subscribe: false).SignaturePolicy = PubsubSettings.SignaturePolicy.StrictSign;
+        List<Rpc> sent = await StartWithRemotePeer(router, Signed);
+
+        router.Publish(Signed, [1]);
+        await router.FlushOutboundAsync();
+
+        Message message = sent.SelectMany(rpc => rpc.Publish).Single();
+        Assert.Multiple(() =>
+        {
+            Assert.That(message.HasSignature && message.HasFrom && message.HasSeqno, Is.True);
+            Assert.That(message.VerifySignature(PubsubSettings.SignaturePolicy.StrictSign), Is.True);
+        });
+    }
+
+    [Test]
     public void SignaturePolicy_ClearingRestoresTheRouterPolicy()
     {
         using PubsubRouter router = CreateRouter();
