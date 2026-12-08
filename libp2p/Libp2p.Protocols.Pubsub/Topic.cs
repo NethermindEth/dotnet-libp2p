@@ -67,6 +67,10 @@ internal class Topic : ITopic
         }
         set
         {
+            if (value is { } policy && !Enum.IsDefined(policy))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), policy, "Unknown signature policy.");
+            }
             router.EnsureSignaturePolicySupported(value);
             Volatile.Write(ref signaturePolicy, value is null ? -1 : (int)value.Value);
         }

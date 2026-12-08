@@ -40,6 +40,18 @@ public class TopicPolicyTests
         });
     }
 
+    [TestCase(-1)]
+    [TestCase(5)]
+    public void SignaturePolicy_RejectsUndefinedValues(int value)
+    {
+        using PubsubRouter router = CreateRouter();
+        ITopic topic = router.GetTopic(Signed);
+
+        Assert.Throws<ArgumentOutOfRangeException>(() => topic.SignaturePolicy = (PubsubSettings.SignaturePolicy)value);
+
+        Assert.That(topic.SignaturePolicy, Is.Null);
+    }
+
     [Test]
     public void SignaturePolicy_AppliesToInboundMessagesOfItsTopicOnly()
     {
