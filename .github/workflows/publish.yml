@@ -65,26 +65,19 @@ jobs:
           python3 .github/scripts/discover_test_projects.py > "$RUNNER_TEMP/test-projects.txt"
           cat "$RUNNER_TEMP/test-projects.txt"
 
-      - name: Generate CI solution
-        working-directory: ${{ env.WORKING_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 .github/scripts/discover_test_projects.py --ci-solution > "$RUNNER_TEMP/ci.slnx"
-
       - name: Install dependencies
         working-directory: ${{ env.WORKING_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          dotnet restore "$RUNNER_TEMP/ci.slnx" -p:RestoreConfigFile="$PWD/nuget.config"
+          dotnet restore Libp2p.slnx -p:RestoreConfigFile="$PWD/nuget.config"
 
       - name: Build
         working-directory: ${{ env.WORKING_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          dotnet build "$RUNNER_TEMP/ci.slnx" -c ${{ env.BUILD_CONFIG }} --no-restore -p:Version=${{ inputs.version }}
+          dotnet build Libp2p.slnx -c ${{ env.BUILD_CONFIG }} --no-restore -p:Version=${{ inputs.version }}
 
       - name: Test
         timeout-minutes: 30
