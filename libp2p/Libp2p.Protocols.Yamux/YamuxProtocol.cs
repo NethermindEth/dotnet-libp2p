@@ -9,7 +9,7 @@ using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
-using PooledBuffer = Nethermind.Channels.PooledBuffer;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 [assembly: InternalsVisibleTo("Libp2p.Protocols.Yamux.Tests")]
 

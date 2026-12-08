@@ -3,10 +3,10 @@
 
 using System.Buffers;
 using System.Runtime.CompilerServices;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 using Nethermind.Libp2p.Core.Metrics;
-using SharedChannel = Nethermind.Channels.Channel;
-using SharedReadResult = Nethermind.Channels.ReadResult;
+using SharedChannel = Nethermind.Libp2p.Channels.Channel;
+using SharedReadResult = Nethermind.Libp2p.Channels.ReadResult;
 
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.TestsBase")]
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.Tests")]

@@ -4,7 +4,7 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
 
-namespace Nethermind.Channels.Tests;
+namespace Nethermind.Libp2p.Channels.Tests;
 
 public class WriterPumpTests
 {

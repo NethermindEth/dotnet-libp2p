@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols.Noise.Dto;
-using PooledBuffer = Nethermind.Channels.PooledBuffer;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 using PublicKey = Nethermind.Libp2p.Core.Dto.PublicKey;
 
 namespace Nethermind.Libp2p.Protocols;

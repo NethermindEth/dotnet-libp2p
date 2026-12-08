@@ -3,7 +3,7 @@
 
 using System.Buffers;
 
-namespace Nethermind.Channels;
+namespace Nethermind.Libp2p.Channels;
 
 /// <summary>
 /// Owns a pooled buffer whose storage stays rented while any retained slice is alive.

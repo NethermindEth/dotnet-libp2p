@@ -4,7 +4,7 @@
 using System.Buffers;
 using System.Diagnostics.Metrics;
 using System.Runtime.InteropServices;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 using Nethermind.Libp2p.Core.Metrics;
 using NSubstitute;
 

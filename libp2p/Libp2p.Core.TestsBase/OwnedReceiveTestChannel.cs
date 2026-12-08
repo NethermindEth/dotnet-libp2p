@@ -4,7 +4,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 using NUnit.Framework;
 
 namespace Nethermind.Libp2p.Core.TestsBase;

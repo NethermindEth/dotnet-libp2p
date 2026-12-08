@@ -4,7 +4,7 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
 
-namespace Nethermind.Channels;
+namespace Nethermind.Libp2p.Channels;
 
 public interface IChannel : IReader, IWriter
 {

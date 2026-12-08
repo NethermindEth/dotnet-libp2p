@@ -5,7 +5,7 @@ using System.Buffers;
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 
-namespace Nethermind.Channels.Tests;
+namespace Nethermind.Libp2p.Channels.Tests;
 
 public class PooledBufferTests
 {

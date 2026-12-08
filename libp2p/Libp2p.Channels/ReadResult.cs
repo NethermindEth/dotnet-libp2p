@@ -3,7 +3,7 @@
 
 using System.Buffers;
 
-namespace Nethermind.Channels;
+namespace Nethermind.Libp2p.Channels;
 
 /// <summary>A read and its storage lease. Copies share one idempotently disposable lease.</summary>
 /// <remarks>Owned memory is valid until disposal. Call <see cref="ToSlice"/> to acquire an independent lease.</remarks>

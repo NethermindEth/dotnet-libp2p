@@ -8,9 +8,9 @@ using System.Runtime.CompilerServices;
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.Tests")]
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.TestsBase")]
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.Benchmarks")]
-[assembly: InternalsVisibleTo("Nethermind.Channels.Tests")]
+[assembly: InternalsVisibleTo("Nethermind.Libp2p.Channels.Tests")]
 
-namespace Nethermind.Channels;
+namespace Nethermind.Libp2p.Channels;
 
 public class Channel : IChannel
 {

@@ -8,7 +8,7 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols.Yamux;
 using NSubstitute;
-using PooledBuffer = Nethermind.Channels.PooledBuffer;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.Libp2p.Protocols.Noise.Tests;
 

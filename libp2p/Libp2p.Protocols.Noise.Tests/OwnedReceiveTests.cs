@@ -9,7 +9,7 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
 using Noise;
 using NUnit.Framework;
-using PooledBuffer = Nethermind.Channels.PooledBuffer;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.Libp2p.Protocols.Noise.Tests;
 

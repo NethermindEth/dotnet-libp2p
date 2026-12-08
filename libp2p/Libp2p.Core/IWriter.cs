@@ -4,7 +4,7 @@
 using Google.Protobuf;
 using System.Buffers;
 using System.Text;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 
 namespace Nethermind.Libp2p.Core;
 

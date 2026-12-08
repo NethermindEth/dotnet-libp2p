@@ -1,6 +1,6 @@
 # Channels and pooled buffers
 
-`Nethermind.Channels` supplies the byte-channel engine used by libp2p. It is included in
+`Nethermind.Libp2p.Channels` supplies the byte-channel engine used by libp2p. It is included in
 the [root solution](../../Libp2p.slnx), CI tests, and package publishing.
 
 ## Ownership
