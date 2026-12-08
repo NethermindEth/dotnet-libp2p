@@ -15,6 +15,8 @@ from discover_test_projects import DiscoveryError, ci_projects, ci_solution, dis
 
 
 REPO = Path(__file__).resolve().parents[2]
+FEED = "https://api.nuget.org/v3-flatcontainer"
+RELEASED = "a" * 40  # The commit the workflow run was started on.
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -337,9 +339,155 @@ class WorkflowTests(unittest.TestCase):
                 self.assertNotIn("continue-on-error", content)
                 if workflow == "publish.yml":
                     for name in ("NuGet login", "Publish"):
-                        step = re.search(r"^      - name: " + name + r"\n(.*?)(?=^      - name: |\Z)",
+                        step = re.search(r"^      - name: " + name + r"\n(.*?)(?=^      - name: |^  [\w-]+:|\Z)",
                                          content, re.M | re.S)[1]
                         self.assertNotIn("if:", step)  # Preserve the implicit success gate after artifact upload.
+
+    def test_publish_tags_only_production_releases_after_publishing(self):
+        content = (REPO / ".github/workflows/publish.yml").read_text()
+        job = re.search(r"^  tag:\n(.*?)(?=^  [\w-]+:|\Z)", content, re.M | re.S)[1]
+        self.assertIn("needs: publish", job)
+        self.assertIn("if: inputs.feed == 'Production'", job)
+        self.assertIn("contents: write", job)
+        # Only the tag job may write to the repository.
+        self.assertEqual(1, content.count("contents: write"))
+        self.assertNotIn("continue-on-error", job)
+        self.assertIn("TAG: v${{ inputs.version }}", job)
+        self.assertIn("VERSION: ${{ inputs.version }}", job)
+        # It checks the packages the publish job listed, on the production feed.
+        self.assertIn("packages: ${{ steps.packages.outputs.ids }}", content)
+        self.assertIn("PACKAGES: ${{ needs.publish.outputs.packages }}", job)
+        self.assertIn(f"PACKAGE_BASE_ADDRESS: {FEED}", job)
+
+    def test_version_is_validated_before_anything_is_built(self):
+        content = (REPO / ".github/workflows/publish.yml").read_text()
+        self.assertEqual("Validate version", re.search(r"^      - name: (.+)$", content, re.M)[1])
+        step, script = workflow_step("publish.yml", "Validate version")
+        self.assertIn("VERSION: ${{ inputs.version }}", step)
+        self.assertNotIn("if:", step)
+        versions = [("1.2.3", 0), ("0.0.0", 0), ("10.20.30", 0), ("1.0.0-preview.51", 0), ("1.0.0-RC.1", 0),
+                    ("1.0.0-0", 0), ("1.0.0-alpha-1.0a", 0),
+                    ("", 1), ("1.2", 1), ("1.2.3.4", 1), ("v1.2.3", 1), ("1.2.3-", 1), ("1.2.3-a..b", 1),
+                    ("1.2.3-rc.", 1), ("1.0.0-preview.01", 1),
+                    # NuGet would publish these as 1.2.3.
+                    ("1.2.03", 1), ("01.2.3", 1), ("1.2.3+build.7", 1),
+                    ("1.2.3 ", 1), ("1.2.3\n", 1), ("1.2.3/../../heads/main", 1), ("1.2.3 -p:Other=1", 1)]
+        for version, code in versions:
+            with self.subTest(version=version):
+                result = subprocess.run(["bash", "-c", script], env=dict(os.environ, VERSION=version),
+                                        capture_output=True, text=True)
+                self.assertEqual(code, result.returncode, result.stderr)
+
+    def test_released_packages_are_listed_by_version(self):
+        step, script = workflow_step("publish.yml", "List released packages")
+        self.assertIn("id: packages", step)
+        self.assertNotIn("if:", step)
+        files = ["libp2p/Libp2p/bin/Release/Nethermind.Libp2p.1.2.3.nupkg",
+                 "libp2p/Libp2p/bin/Release/Nethermind.Libp2p.1.2.3.snupkg",
+                 "libp2p/Libp2p.Core/bin/Release/Nethermind.Libp2p.Core.1.2.3.nupkg",
+                 "libp2p/Libp2p.Core/bin/Release/Nethermind.Libp2p.Core.11.2.3.nupkg",
+                 "libp2p/Libp2p.Core/bin/Release/Nethermind.Libp2p.Core.1.2.3-preview.1.nupkg",
+                 # Packed with its own version, so it is not part of the release.
+                 "libp2p/Libp2p.Generators.Protobuf/bin/Release/Nethermind.Libp2p.Generators.Protobuf.1.0.2.nupkg"]
+        for version, expected in [("1.2.3", ["Nethermind.Libp2p", "Nethermind.Libp2p.Core"]), ("4.5.6", None)]:
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for file in files:
+                    (root / file).parent.mkdir(parents=True, exist_ok=True)
+                    (root / file).touch()
+                output = root / "output"
+                result = subprocess.run(["bash", "-c", script], cwd=root, capture_output=True, text=True,
+                                        env=dict(os.environ, VERSION=version, GITHUB_OUTPUT=str(output)))
+                if expected:
+                    self.assertEqual(0, result.returncode, result.stderr)
+                    self.assertEqual(expected, sorted(output.read_text().removeprefix("ids=").split()))
+                else:
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertFalse(output.exists())
+
+    def run_tag_step(self, commits, existing="", pending=0, create_status=0):
+        """Runs the tag step for 1.2.3-RC.1. commits maps each listed package to the commit its nuspec records."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stubs = {
+                "gh": """\
+                    #!/bin/bash
+                    printf 'gh %s\\n' "$*" >> "$TRACE"
+                    if [[ "$*" == *POST* ]]; then exit "$CREATE_STATUS"; fi
+                    # Like gh, print the error body and fail when the tag does not resolve.
+                    if [[ -z "$EXISTING" ]]; then echo '{"message":"No commit found"}'; exit 1; fi
+                    printf '%s' "$EXISTING"
+                    """,
+                "curl": """\
+                    #!/bin/bash
+                    url="${@: -1}"
+                    printf 'curl %s\\n' "$url" >> "$TRACE"
+                    file="$FEED_FILES/${url#"$PACKAGE_BASE_ADDRESS/"}"
+                    # An unlisted package is a 404, which --fail reports as exit 22.
+                    if (( $(grep -c '^curl ' "$TRACE") <= PENDING )) || [[ ! -f "$file" ]]; then exit 22; fi
+                    cat "$file"
+                    """,
+                "sleep": """\
+                    #!/bin/bash
+                    printf 'sleep %s\\n' "$*" >> "$TRACE"
+                    """,
+            }
+            for name, stub in stubs.items():
+                (root / name).write_text(textwrap.dedent(stub))
+                (root / name).chmod(0o755)
+            for package, commit in commits.items():
+                nuspec = root / "feed" / package.lower() / "1.2.3-rc.1" / f"{package.lower()}.nuspec"
+                nuspec.parent.mkdir(parents=True)
+                recorded = f' commit="{commit}"' if commit else ""
+                nuspec.write_text(textwrap.dedent(f"""\
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <package xmlns="http://schemas.microsoft.com/packaging/2012/06/nuspec.xsd">
+                      <metadata>
+                        <id>{package}</id>
+                        <version>1.2.3-RC.1</version>
+                        <repository type="git" url="https://github.com/nethermindeth/dotnet-libp2p"{recorded} />
+                      </metadata>
+                    </package>
+                    """))
+            env = dict(os.environ, VERSION="1.2.3-RC.1", TAG="v1.2.3-RC.1", PACKAGES=" ".join(commits),
+                       PACKAGE_BASE_ADDRESS=FEED, GITHUB_REPOSITORY="owner/repo", GITHUB_SHA=RELEASED,
+                       TRACE=str(root / "trace"), FEED_FILES=str(root / "feed"), EXISTING=existing,
+                       PENDING=str(pending), CREATE_STATUS=str(create_status),
+                       PATH=directory + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(["bash", "-c", workflow_step("publish.yml", "Create version tag")[1]],
+                                    env=env, capture_output=True, text=True)
+            return result, (root / "trace").read_text().splitlines()
+
+    def test_tag_step_tags_only_the_commit_the_packages_record(self):
+        other = "b" * 40
+        lookup = "gh api -H Accept: application/vnd.github.sha repos/owner/repo/commits/refs/tags/v1.2.3-RC.1"
+        create = f"gh api -X POST repos/owner/repo/git/refs -f ref=refs/tags/v1.2.3-RC.1 -f sha={RELEASED}"
+        first, second = (f"curl {FEED}/{package}/1.2.3-rc.1/{package}.nuspec"
+                         for package in ("nethermind.libp2p", "nethermind.libp2p.core"))
+        both = {"Nethermind.Libp2p": RELEASED, "Nethermind.Libp2p.Core": RELEASED}
+        cases = [
+            ("created", dict(commits=both), 0, [lookup, first, second, create], ""),
+            ("creation fails", dict(commits=both, create_status=7), 7, [lookup, first, second, create], ""),
+            ("already on this commit", dict(commits=both, existing=RELEASED), 0, [lookup], ""),
+            ("already on another commit", dict(commits=both, existing=other), 0, [lookup],
+             f"::warning::v1.2.3-RC.1 already points at {other}"),
+            ("built from another commit", dict(commits={**both, "Nethermind.Libp2p.Core": other}), 1,
+             [lookup, first, second], f"::error::Nethermind.Libp2p.Core 1.2.3-RC.1 was built from {other}"),
+            ("no recorded commit", dict(commits={**both, "Nethermind.Libp2p": ""}), 1,
+             [lookup, first], "::error::Nethermind.Libp2p 1.2.3-RC.1 was built from an unrecorded commit"),
+            ("listed late", dict(commits=both, pending=2), 0,
+             [lookup, first, "sleep 30", first, "sleep 30", first, second, create], ""),
+            ("never listed", dict(commits=both, pending=1000), 1,
+             [lookup] + [first, "sleep 30"] * 60 + [first], "::error::Nethermind.Libp2p 1.2.3-RC.1 is not available"),
+            ("nothing listed", dict(commits={}), 1, [lookup], "::error::The publish job listed no packages"),
+        ]
+        for name, arguments, code, calls, annotation in cases:
+            with self.subTest(name):
+                result, trace = self.run_tag_step(**arguments)
+                self.assertEqual(code, result.returncode, result.stderr)
+                self.assertEqual(calls, trace)
+                annotations = [line for line in result.stdout.splitlines() if line.startswith("::")]
+                self.assertEqual([annotation] if annotation else [], [line[:len(annotation)] for line in annotations])
 
     def test_actual_loops_stop_before_next_suite_and_publication(self):
         for workflow in ("test.yml", "publish.yml"):
