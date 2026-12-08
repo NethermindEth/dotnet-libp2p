@@ -254,6 +254,32 @@ public class TopicPolicyTests
     }
 
     [Test]
+    public void Validator_ThrowIsIgnoredAndTheRestOfTheFrameIsHandled()
+    {
+        using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);
+        ITopic failing = router.GetTopic(Unsigned);
+        int validations = 0;
+        failing.Validator = (_, _) =>
+        {
+            validations++;
+            throw new InvalidOperationException("validator bug");
+        };
+        List<byte[]> deliveries = [];
+        router.GetTopic(Signed).OnMessage += (_, data) => deliveries.Add(data);
+        Rpc rpc = RpcWith(UnsignedMessage(Unsigned, 1));
+        rpc.Publish.Add(UnsignedMessage(Signed, 2));
+
+        router.OnRpc(TestPeers.PeerId(1), rpc);
+        router.OnRpc(TestPeers.PeerId(1), RpcWith(UnsignedMessage(Unsigned, 1)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(deliveries, Is.EqualTo(new[] { new byte[] { 2 } }));
+            Assert.That(validations, Is.EqualTo(1), "The ignored message ID must be cached.");
+        });
+    }
+
+    [Test]
     public void Validator_DeferredVerdictCompletesThroughTheRouter()
     {
         using PubsubRouter router = CreateRouter(PubsubSettings.SignaturePolicy.StrictNoSign);

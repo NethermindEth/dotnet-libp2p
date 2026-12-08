@@ -707,7 +707,17 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
 
             Func<PeerId, Message, MessageValidity>? verify = ValidatorFor(message.Topic);
             Message? authenticated = verify is null ? null : message.Clone();
-            MessageValidity validity = verify?.Invoke(peerId, message) ?? MessageValidity.Accepted;
+            MessageValidity validity;
+            try
+            {
+                validity = verify?.Invoke(peerId, message) ?? MessageValidity.Accepted;
+            }
+            catch (Exception ex)
+            {
+                // A failing validator must not drop the rest of the frame, which can carry other topics.
+                logger?.LogWarning(ex, "Pubsub validator failed for topic {topic}", message.Topic);
+                validity = MessageValidity.Ignored;
+            }
             // A synchronous validator can unsubscribe from inside its callback.
             if (!IsLocallySubscribed(authenticated?.Topic ?? message.Topic))
             {
