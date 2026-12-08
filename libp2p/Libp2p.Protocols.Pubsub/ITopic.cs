@@ -30,8 +30,10 @@ public interface ITopic
     /// with the same verdicts and rules, including <see cref="MessageValidity.Deferred"/>. When null,
     /// <see cref="PubsubRouter.VerifyMessage"/> applies. It also checks local messages before
     /// <see cref="Publish(byte[])"/> sends them, with the local peer as source; any verdict other
-    /// than <see cref="MessageValidity.Accepted"/> makes the publish throw. Publish calls it on the
-    /// caller's thread, so it must be thread safe.
+    /// than <see cref="MessageValidity.Accepted"/> makes the publish throw. Publish cannot wait for
+    /// <see cref="PubsubRouter.CompleteValidation"/>, so a validator that defers must return a final
+    /// verdict when the source is the local peer. Publish calls it on the caller's thread, so it must
+    /// be thread safe.
     /// </summary>
     Func<PeerId, Message, MessageValidity>? Validator { get; set; }
 }

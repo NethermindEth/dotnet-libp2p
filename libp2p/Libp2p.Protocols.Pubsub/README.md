@@ -112,7 +112,21 @@ blocks.Validator = (sourcePeer, message) => IsValidBlock(message.Data.Span)
 blocks.Subscribe();
 ```
 
-The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. The signature policy decides whether published messages are signed and which received messages pass signature verification; forwarding reuses the received message unchanged. `StrictNoSign` requires a custom `GetMessageId`, whether set globally or on a topic. Both settings stay on the topic across unsubscribe and resubscribe; set them back to null to use the router defaults.
+The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. `Publish` cannot wait for `CompleteValidation`, so a topic validator that defers must return a final verdict when `sourcePeer` is the local peer, or every publish it defers throws:
+
+```csharp
+PeerId self = peer.Identity.PeerId;
+blocks.Validator = (sourcePeer, message) =>
+{
+    if (!NeedsAsyncCheck(message))
+    {
+        return MessageValidity.Accepted;
+    }
+    return sourcePeer == self ? ValidateLocalBlock(message) : MessageValidity.Deferred;
+};
+```
+
+The signature policy decides whether published messages are signed and which received messages pass signature verification; forwarding reuses the received message unchanged. `StrictNoSign` requires a custom `GetMessageId`, whether set globally or on a topic. Both settings stay on the topic across unsubscribe and resubscribe; set them back to null to use the router defaults.
 
 ## Connecting pubsub peers
 
