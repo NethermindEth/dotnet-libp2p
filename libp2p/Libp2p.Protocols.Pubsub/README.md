@@ -94,6 +94,15 @@ Configure `MaxPendingValidationMessages`, `MaxPendingValidationBytes`, and `Pend
 
 A topic can set its own `Validator` and `SignaturePolicy`. Each one left null falls back to `VerifyMessage` and `PubsubSettings.DefaultSignaturePolicy`. Get the topic with `subscribe: false` and subscribe after setting them, so the router never handles the topic with the defaults.
 
+The default message ID is built from the `from` and `seqno` fields, which unsigned messages leave out, so setting `StrictNoSign` throws unless the router was created with a custom `GetMessageId`:
+
+```csharp
+services.AddSingleton(new PubsubSettings
+{
+    GetMessageId = message => new MessageId(SHA256.HashData(message.Data.Span)),
+});
+```
+
 ```csharp
 ITopic blocks = router.GetTopic("blocks", subscribe: false);
 blocks.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign;
