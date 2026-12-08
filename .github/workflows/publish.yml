@@ -24,6 +24,8 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      packages: ${{ steps.packages.outputs.ids }}
     env:
       BUILD_CONFIG: Release
       NUGET_URL: ${{ inputs.feed == 'Staging' && 'https://int.nugettest.org' || 'https://www.nuget.org' }}
@@ -38,8 +40,12 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
-            echo "::error::Version $VERSION is not a valid release version."
+          # Accept only the spelling NuGet keeps: it drops leading zeros and build metadata,
+          # and the packages would then carry another version than the tag.
+          number='(0|[1-9][0-9]*)'
+          label="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          if [[ ! "$VERSION" =~ ^$number\.$number\.$number(-$label(\.$label)*)?$ ]]; then
+            echo "::error::Version $VERSION is not a normalized release version such as 1.2.3 or 1.2.3-preview.4."
             exit 1
           fi
 
@@ -139,6 +145,26 @@ jobs:
           dotnet nuget push **/*.nupkg --skip-duplicate \
             -k "${{ steps.login.outputs.NUGET_API_KEY }}" -s ${{ env.NUGET_SOURCE }}
 
+      - name: List released packages
+        id: packages
+        working-directory: ${{ env.WORKING_DIR }}
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # The tag job checks the commit that each of these records on the feed.
+          ids=()
+          while IFS= read -r file; do
+            name=${file##*/}
+            ids+=("${name%".$VERSION.nupkg"}")
+          done < <(find . -name "*.$VERSION.nupkg" | sort)
+          if [[ ${#ids[@]} -eq 0 ]]; then
+            echo "::error::No package was built with version $VERSION."
+            exit 1
+          fi
+          echo "ids=${ids[*]}" >> "$GITHUB_OUTPUT"
+
   tag:
     name: Tag release
     needs: publish
@@ -148,7 +174,10 @@ jobs:
       contents: write
     env:
       GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
       TAG: v${{ inputs.version }}
+      PACKAGES: ${{ needs.publish.outputs.packages }}
+      PACKAGE_BASE_ADDRESS: https://api.nuget.org/v3-flatcontainer
     steps:
 
       - name: Create version tag
@@ -166,4 +195,30 @@ jobs:
             fi
             exit 0
           fi
+
+          # NuGet skips a package that already exists, so a run from another commit can succeed without
+          # publishing it. Tag this commit only if every package of the version records it as its source.
+          read -ra ids <<< "$PACKAGES"
+          if [[ ${#ids[@]} -eq 0 ]]; then
+            echo "::error::The publish job listed no packages to check."
+            exit 1
+          fi
+          waits=0
+          for id in "${ids[@]}"; do
+            url="$PACKAGE_BASE_ADDRESS/${id,,}/${VERSION,,}/${id,,}.nuspec"
+            # NuGet serves a new package only after validating it, usually within minutes. Wait up to 30 in total.
+            until nuspec=$(curl --fail --silent --location --max-time 30 "$url"); do
+              if (( ++waits > 60 )); then
+                echo "::error::$id $VERSION is not available on NuGet yet. Re-run this job once it is listed."
+                exit 1
+              fi
+              echo "Waiting for $id $VERSION to be listed."
+              sleep 30
+            done
+            commit=$(sed -n 's/.*<repository[^>]* commit="\([^"]*\)".*/\1/p' <<< "$nuspec")
+            if [[ "$commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::$id $VERSION was built from ${commit:-an unrecorded commit}, not $GITHUB_SHA; not tagging."
+              exit 1
+            fi
+          done
           gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
