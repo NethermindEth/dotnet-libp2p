@@ -50,6 +50,7 @@ public class ProtocolTests
     [TestCase(KeyType.Secp256K1)]
     [TestCase(KeyType.Rsa)]
     [TestCase(KeyType.Ecdsa)]
+    [TestCase(KeyType.Pkcs8)]
     public async Task QuicTransport_ConnectsAuthenticatedPeersAndExchangesData(KeyType keyType)
     {
         if (!QuicListener.IsSupported)
