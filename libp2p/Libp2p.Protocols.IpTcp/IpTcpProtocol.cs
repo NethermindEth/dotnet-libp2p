@@ -196,13 +196,6 @@ public class IpTcpProtocol(ILoggerFactory? loggerFactory = null) : ITransportPro
             {
                 if (!channel.GetAwaiter().IsCompleted) _ = channel.AbortAsync();
             });
-#if DEBUG
-            TriggerDisconnectionEvent disconnect = localPeerId =>
-            {
-                if (localPeerId is null || context.Peer.Identity.PeerId == localPeerId) lifetime.Cancel();
-            };
-            lock (DisconnectionLock) TriggerDisconnection += disconnect;
-#endif
             Task<bool> receive = ReceiveAsync();
             Task<bool> send = SendAsync();
             bool orderly = false;
@@ -225,13 +218,7 @@ public class IpTcpProtocol(ILoggerFactory? loggerFactory = null) : ITransportPro
                 finally
                 {
                     client.Dispose();
-                    try { await ((Task)Task.WhenAll(receive, send)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing); }
-                    finally
-                    {
-#if DEBUG
-                        RemoveDisconnectionHandler(disconnect);
-#endif
-                    }
+                    await ((Task)Task.WhenAll(receive, send)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
                 }
             }
 
@@ -365,18 +352,4 @@ public class IpTcpProtocol(ILoggerFactory? loggerFactory = null) : ITransportPro
             }
         }
     }
-
-#if DEBUG
-    private static readonly Lock DisconnectionLock = new();
-
-    private static void RemoveDisconnectionHandler(TriggerDisconnectionEvent handler)
-    {
-        lock (DisconnectionLock)
-            TriggerDisconnection = (TriggerDisconnectionEvent?)Delegate.Remove(TriggerDisconnection, handler) ?? (_ => { });
-    }
-
-    public static TriggerDisconnectionEvent TriggerDisconnection = (_) => { };
-
-    public delegate void TriggerDisconnectionEvent(PeerId? localPeerId = null);
-#endif
 }

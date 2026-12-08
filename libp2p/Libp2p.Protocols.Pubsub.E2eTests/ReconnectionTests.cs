@@ -2,18 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 using Libp2p.Protocols.Pubsub.E2eTests;
+using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
-using Nethermind.Libp2p.Protocols;
 using NUnit.Framework;
 
 namespace Libp2p.Protocols.PubsubPeerDiscovery.E2eTests;
 
 public class ReconnectionTests
 {
-
-#if DEBUG
     [Test]
-    [Ignore("Flaky pubsub reconnection as listener; intermittently fails with connection refused after forced disconnect. Re-enable when stabilized.")]
     public async Task Test_CanReconnect_AsListener()
     {
         string commonTopic = "test";
@@ -30,7 +27,7 @@ public class ReconnectionTests
 
         await test.WaitForFullMeshAsync(commonTopic);
 
-        IpTcpProtocol.TriggerDisconnection(test.Peers[0].Identity.PeerId);
+        await DisconnectAsync(test.Peers[0]);
 
         await test.WaitForBrokenMeshAsync(commonTopic);
         TestContext.Out.WriteLine("Disconnected");
@@ -39,7 +36,6 @@ public class ReconnectionTests
     }
 
     [Test]
-    [Ignore("Flaky pubsub reconnection as dialer; intermittently fails with connection refused after forced disconnect. Re-enable when stabilized.")]
     public async Task Test_CanReconnect_AsDialer()
     {
         string commonTopic = "test";
@@ -56,14 +52,16 @@ public class ReconnectionTests
 
         await test.WaitForFullMeshAsync(commonTopic);
 
-        IpTcpProtocol.TriggerDisconnection(test.Peers[1].Identity.PeerId);
+        await DisconnectAsync(test.Peers[1]);
 
         await test.WaitForBrokenMeshAsync(commonTopic);
         TestContext.Out.WriteLine("Disconnected");
 
         await test.WaitForFullMeshAsync(commonTopic);
     }
-#endif
+
+    private static Task DisconnectAsync(ILocalPeer peer) =>
+        Task.WhenAll(peer.Sessions.Select(session => session.DisconnectAsync()));
 
     [Test]
     public async Task Test_CanTrace()
