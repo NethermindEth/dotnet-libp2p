@@ -3,6 +3,8 @@
 
 using System.Net;
 using System.Net.Sockets;
+using Multiformats.Address;
+using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.AutoTls.Internal;
 
@@ -72,5 +74,40 @@ public static class AutoTlsDomain
         if (label.StartsWith('-')) label = '0' + label;
         if (label.EndsWith('-')) label += '0';
         return label;
+    }
+
+    /// <summary>
+    /// The address to announce in place of <paramref name="listenAddress"/>: the same endpoint named
+    /// by the forge hostname rather than by its IP literal, so a dialer's TLS stack has a name the
+    /// wildcard certificate covers. Returns <c>null</c> when the forge cannot name the address.
+    /// </summary>
+    /// <remarks>
+    /// Only the host is rewritten. The transport, port, <c>/wss</c> and <c>/p2p</c> parts survive, and
+    /// the hostname resolves to the same IP, so the announced endpoint is unchanged. An address the
+    /// forge will not serve -- a name rather than a literal, a relay path, or an IP that is loopback,
+    /// private, link-local or otherwise not a public candidate -- is left for the caller to announce
+    /// as it stands.
+    /// </remarks>
+    public static Multiaddress? TryGetForgeAddress(
+        Multiaddress listenAddress,
+        PeerId peerId,
+        string forgeDomain = AutoTlsOptions.DefaultForgeDomain)
+    {
+        ArgumentNullException.ThrowIfNull(listenAddress);
+        ArgumentNullException.ThrowIfNull(peerId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(forgeDomain);
+
+        IPAddress? ip = listenAddress.GetDirectIPAddress();
+        if (ip is null || !ip.IsPublicAddressCandidate())
+        {
+            return null;
+        }
+
+        string host = GetIpHost(peerId, ip, forgeDomain);
+
+        // A mapped address is named by the IPv4 it carries, so the forge answers it with an A record.
+        return ip.AddressFamily is AddressFamily.InterNetworkV6 && !ip.IsIPv4MappedToIPv6
+            ? listenAddress.Clone().Replace<IP6, DNS6>(host)
+            : listenAddress.Clone().Replace<IP4, DNS4>(host);
     }
 }

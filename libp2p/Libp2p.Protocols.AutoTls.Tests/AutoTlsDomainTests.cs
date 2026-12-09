@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using System.Net;
+using Multiformats.Address;
+using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols.AutoTls;
@@ -109,6 +111,93 @@ public class AutoTlsDomainTests
                 Throws.InstanceOf<ArgumentNullException>());
             Assert.That(() => AutoTlsDomain.GetIpHost(null!, IPAddress.Loopback),
                 Throws.InstanceOf<ArgumentNullException>());
+        });
+    }
+
+    /// <summary>
+    /// What a WSS listener announces. The forge name has to replace the host in place: an address
+    /// whose name lands after the transport is not routable, which is the trap the mDNS work hit
+    /// with ReplaceOrAdd.
+    /// </summary>
+    [Test]
+    public void APublicListenAddressIsAnnouncedUnderTheForgeName()
+    {
+        PeerId peerId = TestPeers.PeerId(1);
+        Multiaddress? announced = AutoTlsDomain.TryGetForgeAddress(
+            Multiaddress.Decode($"/ip4/1.1.1.1/tcp/443/wss/p2p/{peerId}"), peerId);
+
+        Assert.That(announced, Is.Not.Null);
+        Assert.That(
+            announced!.ToString(),
+            Is.EqualTo($"/dns4/1-1-1-1.{AutoTlsDomain.GetPeerDomain(peerId)}/tcp/443/wss/p2p/{peerId}"));
+    }
+
+    [Test]
+    public void APublicIPv6ListenAddressIsAnnouncedAsDns6()
+    {
+        PeerId peerId = TestPeers.PeerId(2);
+        Multiaddress? announced = AutoTlsDomain.TryGetForgeAddress(
+            Multiaddress.Decode("/ip6/2606:4700::1111/tcp/443/wss"), peerId);
+
+        Assert.That(announced, Is.Not.Null);
+        Assert.That(announced!.Has<DNS6>(), Is.True);
+        Assert.That(
+            announced.ToString(),
+            Is.EqualTo($"/dns6/2606-4700--1111.{AutoTlsDomain.GetPeerDomain(peerId)}/tcp/443/wss"));
+    }
+
+    /// <summary>The endpoint has to survive the rename, or the peer announces somewhere it is not.</summary>
+    [Test]
+    public void TheRenamedAddressKeepsItsPortAndTransport()
+    {
+        PeerId peerId = TestPeers.PeerId(3);
+        Multiaddress original = Multiaddress.Decode("/ip4/93.184.216.34/tcp/9001/wss");
+        Multiaddress? announced = AutoTlsDomain.TryGetForgeAddress(original, peerId);
+
+        Assert.That(announced!.Get<TCP>().ToString(), Is.EqualTo("9001"));
+        Assert.That(announced.Has<WebSocketSecure>(), Is.True);
+        // The caller's own address is left alone, so its listener list is not rewritten underneath it.
+        Assert.That(original.ToString(), Is.EqualTo("/ip4/93.184.216.34/tcp/9001/wss"));
+    }
+
+    /// <summary>
+    /// The forge publishes A and AAAA records for addresses it can reach. It has nothing to publish
+    /// for an address that is not globally reachable, and issuance would fail its probe, so these
+    /// keep the literal they were given.
+    /// </summary>
+    [TestCase("/ip4/127.0.0.1/tcp/443/wss", TestName = "loopback")]
+    [TestCase("/ip4/10.0.0.5/tcp/443/wss", TestName = "RFC 1918")]
+    [TestCase("/ip4/192.168.1.2/tcp/443/wss", TestName = "RFC 1918 again")]
+    [TestCase("/ip4/169.254.1.1/tcp/443/wss", TestName = "link-local")]
+    [TestCase("/ip4/0.0.0.0/tcp/443/wss", TestName = "unspecified")]
+    [TestCase("/ip6/::1/tcp/443/wss", TestName = "IPv6 loopback")]
+    [TestCase("/ip6/fd00::1/tcp/443/wss", TestName = "unique-local")]
+    [TestCase("/dns4/example.com/tcp/443/wss", TestName = "already a name")]
+    [TestCase("/ip4/192.0.2.1/tcp/443/wss", TestName = "TEST-NET-1")]
+    [TestCase("/ip4/198.51.100.9/tcp/443/wss", TestName = "TEST-NET-2")]
+    [TestCase("/ip4/203.0.113.7/tcp/443/wss", TestName = "TEST-NET-3")]
+    [TestCase("/ip6/2001:db8::1/tcp/443/wss", TestName = "IPv6 documentation space")]
+    [TestCase("/ip4/1.1.1.1/tcp/443/wss/p2p-circuit", TestName = "relayed")]
+    public void AnAddressTheForgeCannotNameIsLeftAlone(string address)
+    {
+        Assert.That(
+            AutoTlsDomain.TryGetForgeAddress(Multiaddress.Decode(address), TestPeers.PeerId(4)),
+            Is.Null);
+    }
+
+    [Test]
+    public void ARenameIsRefusedRatherThanGuessed()
+    {
+        Multiaddress address = Multiaddress.Decode("/ip4/203.0.113.7/tcp/443/wss");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => AutoTlsDomain.TryGetForgeAddress(null!, TestPeers.PeerId(5)),
+                Throws.TypeOf<ArgumentNullException>());
+            Assert.That(() => AutoTlsDomain.TryGetForgeAddress(address, null!),
+                Throws.TypeOf<ArgumentNullException>());
+            Assert.That(() => AutoTlsDomain.TryGetForgeAddress(address, TestPeers.PeerId(5), " "),
+                Throws.TypeOf<ArgumentException>());
         });
     }
 }
