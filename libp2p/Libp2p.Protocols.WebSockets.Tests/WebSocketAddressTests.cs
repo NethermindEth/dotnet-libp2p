@@ -20,7 +20,7 @@ public class WebSocketAddressTests
     [TestCase("/dns/example.com/tcp/443/wss", "wss", "example.com", 443)]
     [TestCase("/dns4/example.com/tcp/443/wss", "wss", "example.com", 443)]
     [TestCase("/dns6/example.com/tcp/443/wss", "wss", "example.com", 443)]
-    [TestCase("/dns4/1-2-3-4.kabc.libp2p.direct/tcp/443/wss", "wss", "1-2-3-4.kabc.libp2p.direct", 443)]
+    [TestCase("/dns4/1-2-3-4.peer.libp2p.direct/tcp/443/wss", "wss", "1-2-3-4.peer.libp2p.direct", 443)]
     public void ADialAddressBecomesItsUri(string address, string scheme, string host, int port)
     {
         Uri uri = WebSocketProtocol.ToUri(Multiaddress.Decode(address));

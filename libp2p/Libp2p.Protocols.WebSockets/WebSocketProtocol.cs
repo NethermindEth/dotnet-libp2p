@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
@@ -28,7 +29,10 @@ using SocketWebSocket = System.Net.WebSockets.WebSocket;
 
 namespace Nethermind.Libp2p.Protocols;
 
-public sealed class WebSocketProtocol(ILoggerFactory? loggerFactory = null, ITlsCertificateProvider? certificateProvider = null) : ITransportProtocol
+public sealed class WebSocketProtocol(
+    ILoggerFactory? loggerFactory = null,
+    ITlsCertificateProvider? certificateProvider = null,
+    IOptions<AutoTlsOptions>? autoTlsOptions = null) : ITransportProtocol
 {
     private const int BufferSize = 16 * 1024;
     private readonly ILogger<WebSocketProtocol>? _logger = loggerFactory?.CreateLogger<WebSocketProtocol>();
@@ -46,11 +50,14 @@ public sealed class WebSocketProtocol(ILoggerFactory? loggerFactory = null, ITls
         bool secure = listenAddr.Has<WebSocketSecure>();
         IPEndPoint endpoint = ToListenEndpoint(listenAddr);
 
-        X509Certificate2? fallbackCertificate = null;
-        if (secure)
+        if (secure && certificateProvider is null)
         {
-            fallbackCertificate = await GetCertificateAsync(token);
+            throw new Libp2pSetupException("Secure WebSocket listeners require a registered ITlsCertificateProvider.");
         }
+
+        // Held so a handshake still has the last certificate this listener obtained, should a
+        // provider report none for a moment while renewing.
+        X509Certificate2? issuedCertificate = null;
 
         WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
@@ -66,7 +73,7 @@ public sealed class WebSocketProtocol(ILoggerFactory? loggerFactory = null, ITls
                 {
                     listen.UseHttps(https =>
                     {
-                        https.ServerCertificateSelector = (_, _) => certificateProvider?.Current ?? fallbackCertificate;
+                        https.ServerCertificateSelector = (_, _) => certificateProvider?.Current ?? issuedCertificate;
                     });
                 }
             });
@@ -100,6 +107,12 @@ public sealed class WebSocketProtocol(ILoggerFactory? loggerFactory = null, ITls
 
         await app.StartAsync(token);
         listenAddr = ReplaceEphemeralPort(listenAddr, app);
+
+        if (secure)
+        {
+            listenAddr = await PrepareSecureListenerAsync(context, listenAddr, cert => issuedCertificate = cert, token);
+        }
+
         context.ListenerReady(listenAddr);
 
         _logger?.LogDebug("Ready to handle WebSocket connections at {Address}", listenAddr);
@@ -141,14 +154,44 @@ public sealed class WebSocketProtocol(ILoggerFactory? loggerFactory = null, ITls
         }
     }
 
-    private async Task<X509Certificate2> GetCertificateAsync(CancellationToken token)
+    /// <summary>
+    /// Drives the certificate lifecycle from this listener being bound, and returns the address to
+    /// announce for it.
+    /// </summary>
+    /// <remarks>
+    /// The provider is configured here rather than by the caller because only the listener knows the
+    /// endpoint it ended up on, an ephemeral port included. Configuring it any earlier cannot work:
+    /// the provider waits for an address before it asks for a certificate, so waiting for the
+    /// certificate before binding would leave each side waiting for the other.
+    /// </remarks>
+    private async Task<Multiaddress> PrepareSecureListenerAsync(
+        ITransportContext context,
+        Multiaddress listenAddr,
+        Action<X509Certificate2> onIssued,
+        CancellationToken token)
     {
-        if (certificateProvider is null)
+        Identity identity = context.Peer.Identity;
+        AutoTlsOptions options = autoTlsOptions?.Value ?? new AutoTlsOptions();
+
+        // The broker probes these before it publishes the record, so they have to be addresses that
+        // already resolve: the literal endpoint, not the forge name that this issuance creates.
+        IReadOnlyList<Multiaddress> probeAddresses = options.AnnouncedAddresses is { Count: > 0 } configured
+            ? configured
+            : [listenAddr];
+
+        certificateProvider!.Configure(identity, probeAddresses);
+        onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
+
+        Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(listenAddr, identity.PeerId, options.ForgeDomain);
+        if (named is null)
         {
-            throw new Libp2pSetupException("Secure WebSocket listeners require a registered ITlsCertificateProvider.");
+            // Not an address the forge names. It is announced as it stands, which a dialer can still
+            // reach with a certificate of its own trust.
+            return listenAddr;
         }
 
-        return certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token);
+        _logger?.LogDebug("Announcing WebSocket listener {Endpoint} as {Announced}", listenAddr, named);
+        return named;
     }
 
     private static async Task ExchangeAsync(SocketWebSocket webSocket, IChannel upChannel, ILogger? logger, CancellationToken token)

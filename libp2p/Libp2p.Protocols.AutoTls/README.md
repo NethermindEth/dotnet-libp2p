@@ -16,7 +16,10 @@ certificate, browsers can open Secure WebSocket (WSS) connections directly to
 your node, which the in-browser TLS stack would otherwise reject.
 
 This module produces and renews the certificate. `Libp2p.Protocols.WebSockets`
-can consume `ITlsCertificateProvider` for `/wss` listeners.
+consumes `ITlsCertificateProvider` for `/wss` listeners: a secure listener
+configures the provider from its own bound endpoint and announces itself under
+the forge hostname, so a browser or any other dialer validates the certificate
+against a name it covers.
 
 ## Usage
 
@@ -35,15 +38,30 @@ services
         opts.AcmeDirectoryUrl = AutoTlsOptions.StagingAcmeDirectoryUrl; // for testing
     });
 
-// After your peer starts listening:
-var provider = serviceProvider.GetRequiredService<ITlsCertificateProvider>();
-provider.Configure(localPeer.Identity, localPeer.ListenAddresses.ToArray());
-
-provider.CertificateChanged += cert =>
-{
-    // The WSS listener picks up renewed certificates from ITlsCertificateProvider.
-};
+// Listening on a public /wss address is all that is needed. The listener configures
+// the provider itself and waits for the first certificate before announcing.
+await localPeer.StartListenAsync([Multiaddress.Decode("/ip4/0.0.0.0/tcp/443/wss")]);
 ```
+
+`ListenAddresses` then reports the forge name rather than the literal:
+`/dns4/<encoded-ip>.<base36-peer-id>.libp2p.direct/tcp/443/wss`. The port and the
+endpoint are unchanged, since the hostname resolves to that same address.
+
+Set `AnnouncedAddresses` when the address the broker must probe is not the one
+the listener bound to, as behind a NAT port mapping.
+
+### Holding issuance back until the node is reachable
+
+The broker probes before it publishes, and a failed probe still spends a rate-limit
+allowance. Register an `IAutoTlsReachabilityGate` to defer issuance until
+reachability is known:
+
+```csharp
+services.AddSingleton<IAutoTlsReachabilityGate, MyAutoNatGate>();
+```
+
+Registering none is permissive, which is what a node on a known-good public address
+wants. A certificate already held keeps being served even if reachability is lost.
 
 ## Behavior
 
@@ -59,16 +77,21 @@ provider.CertificateChanged += cert =>
 
 - **Public reachability is required.** The p2p-forge broker probes the
   multiaddrs you supply before publishing the DNS-01 TXT record. Issuance
-  will fail on unreachable nodes. There is no automatic reachability gate
-  yet — only call `Configure` once you know the node is reachable.
+  will fail on unreachable nodes. Register an `IAutoTlsReachabilityGate` to
+  hold issuance back until something, such as an AutoNAT v2 client, can say
+  whether the node is reachable.
 - **Let's Encrypt rate limits apply** (~50 certs / week / registered domain).
   The on-disk store prevents re-issuance churn across restarts; do not delete
   it casually.
 - **HTTP peer-id auth is implemented to spec but unverified against a live
   broker** in this PR. Test against staging
   (`AutoTlsOptions.StagingAcmeDirectoryUrl`) before pointing at production.
-- **WSS requires a public WebSocket listen address.** Configure the provider
-  after the peer is listening on the addresses that the broker can probe.
+- **WSS requires a public WebSocket listen address.** A listener on a
+  loopback, private or link-local address is announced as the literal it bound
+  to, because the forge serves no record for it.
+- **A secure listener waits for its first certificate before it is announced**,
+  so `StartListenAsync` on a `/wss` address does not complete until issuance
+  succeeds or the token is cancelled.
 
 ## References
 
