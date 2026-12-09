@@ -39,16 +39,26 @@ services
     });
 
 // Listening on a public /wss address is all that is needed. The listener configures
-// the provider itself and waits for the first certificate before announcing.
-await localPeer.StartListenAsync([Multiaddress.Decode("/ip4/0.0.0.0/tcp/443/wss")]);
+// the provider itself, and a public TCP or QUIC listener gives the broker something
+// to dial while the WSS listener has no certificate yet.
+await localPeer.StartListenAsync([
+    Multiaddress.Decode("/ip4/0.0.0.0/tcp/4001"),
+    Multiaddress.Decode("/ip4/0.0.0.0/tcp/443/wss"),
+]);
 ```
 
-`ListenAddresses` then reports the forge name rather than the literal:
-`/dns4/<encoded-ip>.<base36-peer-id>.libp2p.direct/tcp/443/wss`. The port and the
-endpoint are unchanged, since the hostname resolves to that same address.
+The WSS listener announces the address it bound to straight away, then replaces it
+with the forge name once a certificate exists, so `ListenAddresses` ends up
+reporting `/dns4/<encoded-ip>.<base36-peer-id>.libp2p.direct/tcp/443/wss`. The port
+and the endpoint are unchanged, since the hostname resolves to that same address.
 
-Set `AnnouncedAddresses` when the address the broker must probe is not the one
-the listener bound to, as behind a NAT port mapping.
+Startup is never held on issuance: a peer begins listening on the bound address
+immediately, which matters because a listener that does not report ready within
+five seconds is cancelled.
+
+Set `AnnouncedAddresses` for a node behind a port mapping. Its secure WebSocket
+entry is the endpoint that gets named and announced, external port included, and
+its entries are what the broker is asked to dial.
 
 ### Holding issuance back until the node is reachable
 
@@ -75,11 +85,16 @@ wants. A certificate already held keeps being served even if reachability is los
 
 ## Caveats
 
-- **Public reachability is required.** The p2p-forge broker probes the
+- **Public reachability is required.** The p2p-forge broker dials the
   multiaddrs you supply before publishing the DNS-01 TXT record. Issuance
   will fail on unreachable nodes. Register an `IAutoTlsReachabilityGate` to
   hold issuance back until something, such as an AutoNAT v2 client, can say
   whether the node is reachable.
+- **The broker needs an address that already serves.** It dials before it
+  issues, so the WSS listener being certified cannot be its own probe: it has
+  no certificate yet. A public TCP or QUIC listener, or an explicit
+  `AnnouncedAddresses`, supplies one. With neither, no certificate is
+  requested and a warning says so.
 - **Let's Encrypt rate limits apply** (~50 certs / week / registered domain).
   The on-disk store prevents re-issuance churn across restarts; do not delete
   it casually.
@@ -89,9 +104,9 @@ wants. A certificate already held keeps being served even if reachability is los
 - **WSS requires a public WebSocket listen address.** A listener on a
   loopback, private or link-local address is announced as the literal it bound
   to, because the forge serves no record for it.
-- **A secure listener waits for its first certificate before it is announced**,
-  so `StartListenAsync` on a `/wss` address does not complete until issuance
-  succeeds or the token is cancelled.
+- **A cached certificate is served even when it is due for renewal**, so a
+  restart inside the renewal window does not leave a listener without one
+  while the renewal waits.
 
 ## References
 
