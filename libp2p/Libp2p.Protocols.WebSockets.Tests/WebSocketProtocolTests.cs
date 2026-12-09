@@ -7,6 +7,8 @@ using Multiformats.Address.Protocols;
 using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols;
+using Nethermind.Libp2p.Protocols.AutoTls;
+using System.Security.Cryptography.X509Certificates;
 
 namespace Libp2p.Protocols.WebSockets.Tests;
 
@@ -46,6 +48,54 @@ public class WebSocketProtocolTests
         int response = await session.DialAsync<IncrementNumberProtocol, int, int>(41);
 
         Assert.That(response, Is.EqualTo(42));
+    }
+
+/// <summary>
+    /// Startup waits five seconds for a listener and cancels it on timeout, while an AutoTLS
+    /// issuance takes an ACME round trip and a DNS propagation delay. A secure listener must
+    /// therefore announce the endpoint it bound to and revise it later, never hold startup on the
+    /// certificate -- otherwise the listener is torn down before it can serve anything.
+    /// </summary>
+    [Test]
+    public async Task ASecureListenerIsAnnouncedWithoutWaitingForItsCertificate()
+    {
+        NeverIssuingProvider provider = new();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider>(provider)
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+
+        IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer listener = peerFactory.Create();
+
+        await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That(listener.ListenAddresses, Has.Count.EqualTo(1), "the listener was cancelled at startup");
+        Multiaddress announced = listener.ListenAddresses.Single();
+        Assert.That(announced.Has<WebSocketSecure>(), Is.True);
+        Assert.That(announced.Get<TCP>().ToString(), Is.Not.EqualTo("0"));
+        Assert.That(provider.WaitCount, Is.Zero,
+            "loopback is not a name the forge serves, so no certificate should have been awaited");
+    }
+
+    /// <summary>A certificate that never arrives, as an unreachable node's would not.</summary>
+    private sealed class NeverIssuingProvider : ITlsCertificateProvider
+    {
+        private int _waits;
+
+        public int WaitCount => Volatile.Read(ref _waits);
+        public X509Certificate2? Current => null;
+        public event Action<X509Certificate2>? CertificateChanged;
+
+        public Task<X509Certificate2> WaitForCertificateAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref _waits);
+            CertificateChanged?.Invoke(null!);
+            return new TaskCompletionSource<X509Certificate2>().Task.WaitAsync(ct);
+        }
+
+        public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses) { }
     }
 
     private sealed class IncrementNumberProtocol : ISessionProtocol<int, int>

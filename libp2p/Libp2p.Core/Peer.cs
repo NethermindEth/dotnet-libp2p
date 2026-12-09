@@ -226,12 +226,27 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
         }
     }
 
+    /// <summary>Publishes a listener's address, or revises the one it already published.</summary>
+    /// <remarks>
+    /// A transport may learn a better name for itself after it is bound -- a secure WebSocket
+    /// listener can only name itself once its certificate exists -- and announcing the bound address
+    /// first keeps startup off that wait. A later call replaces the published address; startup
+    /// completed on the first one and is not waited on again. A repeat of the same address does
+    /// nothing, and a stopped or cancelled listener still publishes nothing.
+    /// </remarks>
     public void ListenerReady(object sender, Multiaddress addr)
     {
         lock (Sessions)
         {
             if (_disposal is not null || !_listeners.TryGetValue(sender, out ListenerRegistration? listener) ||
-                listener.Stopping || listener.Cancellation.IsCancellationRequested || listener.Ready.Task.IsCompleted) return;
+                listener.Stopping || listener.Cancellation.IsCancellationRequested) return;
+
+            if (listener.Address is { } published)
+            {
+                if (published.ToString() == addr.ToString()) return;
+                ListenAddresses.Remove(published);
+            }
+
             listener.Address = addr;
             ListenAddresses.Add(addr);
             listener.Ready.TrySetResult(addr);

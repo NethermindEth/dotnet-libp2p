@@ -108,17 +108,19 @@ public sealed class WebSocketProtocol(
         await app.StartAsync(token);
         listenAddr = ReplaceEphemeralPort(listenAddr, app);
 
-        if (secure)
-        {
-            listenAddr = await PrepareSecureListenerAsync(context, listenAddr, cert => issuedCertificate = cert, token);
-        }
-
+        // Announced as soon as it is bound. Startup waits only five seconds for this, and a timed
+        // out listener is cancelled, so nothing that waits on a certificate may come first.
         context.ListenerReady(listenAddr);
 
         _logger?.LogDebug("Ready to handle WebSocket connections at {Address}", listenAddr);
 
         try
         {
+            if (secure)
+            {
+                await AnnounceForgeAddressAsync(context, listenAddr, cert => issuedCertificate = cert, token);
+            }
+
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -155,16 +157,21 @@ public sealed class WebSocketProtocol(
     }
 
     /// <summary>
-    /// Drives the certificate lifecycle from this listener being bound, and returns the address to
-    /// announce for it.
+    /// Drives the certificate lifecycle from this listener being bound, then revises the announced
+    /// address to the forge name once a certificate exists.
     /// </summary>
     /// <remarks>
     /// The provider is configured here rather than by the caller because only the listener knows the
-    /// endpoint it ended up on, an ephemeral port included. Configuring it any earlier cannot work:
-    /// the provider waits for an address before it asks for a certificate, so waiting for the
+    /// endpoint it ended up on, an ephemeral port included. It cannot be configured any earlier: the
+    /// provider waits for an address before it asks for a certificate, so waiting for the
     /// certificate before binding would leave each side waiting for the other.
+    /// <para>
+    /// This runs after the bound address is announced, because issuance takes an ACME round trip and
+    /// a DNS propagation delay -- far longer than the five seconds startup allows a listener before
+    /// cancelling it.
+    /// </para>
     /// </remarks>
-    private async Task<Multiaddress> PrepareSecureListenerAsync(
+    private async Task AnnounceForgeAddressAsync(
         ITransportContext context,
         Multiaddress listenAddr,
         Action<X509Certificate2> onIssued,
@@ -179,19 +186,22 @@ public sealed class WebSocketProtocol(
             ? configured
             : [listenAddr];
 
-        certificateProvider!.Configure(identity, probeAddresses);
-        onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
-
         Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(listenAddr, identity.PeerId, options.ForgeDomain);
         if (named is null)
         {
-            // Not an address the forge names. It is announced as it stands, which a dialer can still
-            // reach with a certificate of its own trust.
-            return listenAddr;
+            // Not an address the forge names, so there is nothing to revise it to. The literal stays
+            // announced, and a dialer can still reach it with a certificate of its own trust.
+            _logger?.LogDebug(
+                "WebSocket listener {Endpoint} is not an address the forge names; announcing the literal",
+                listenAddr);
+            return;
         }
 
+        certificateProvider!.Configure(identity, probeAddresses);
+        onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
+
         _logger?.LogDebug("Announcing WebSocket listener {Endpoint} as {Announced}", listenAddr, named);
-        return named;
+        context.ListenerReady(named);
     }
 
     private static async Task ExchangeAsync(SocketWebSocket webSocket, IChannel upChannel, ILogger? logger, CancellationToken token)

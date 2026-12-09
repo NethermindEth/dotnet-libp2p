@@ -44,6 +44,61 @@ public class ListenerLifetimeTests
         Assert.That(peer.ListenAddresses, Is.Empty);
     }
 
+/// <summary>
+    /// A transport that can only name itself after it is bound -- a WSS listener waiting on its
+    /// certificate -- announces the bound address first so startup is not held on that wait, then
+    /// revises it. Startup must not wait again, and the stale address must not linger.
+    /// </summary>
+    [Test]
+    public async Task AListenerCanReviseTheAddressItPublished()
+    {
+        ControlledTransport transport = new();
+        await using LocalPeer peer = CreatePeer(transport);
+        Task start = peer.StartListenAsync([TestPeers.Multiaddr(1)]);
+        await transport.Entered.Task.WaitAsync(Deadline);
+        try
+        {
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+            await start.WaitAsync(Deadline);
+            Assert.That(peer.ListenAddresses, Is.EqualTo(new[] { TestPeers.Multiaddr(1) }));
+
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(2));
+
+            Assert.That(peer.ListenAddresses, Is.EqualTo(new[] { TestPeers.Multiaddr(2) }),
+                "the revised address did not replace the one already published");
+        }
+        finally
+        {
+            // The transport parks on Release, so a failed assertion would otherwise hang disposal
+            // instead of reporting.
+            transport.ForceStop.TrySetResult();
+            transport.Release.TrySetResult();
+        }
+    }
+
+    /// <summary>Republishing the same address is not a second entry.</summary>
+    [Test]
+    public async Task RepublishingTheSameAddressChangesNothing()
+    {
+        ControlledTransport transport = new();
+        await using LocalPeer peer = CreatePeer(transport);
+        Task start = peer.StartListenAsync([TestPeers.Multiaddr(1)]);
+        await transport.Entered.Task.WaitAsync(Deadline);
+        try
+        {
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+            await start.WaitAsync(Deadline);
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+
+            Assert.That(peer.ListenAddresses, Is.EqualTo(new[] { TestPeers.Multiaddr(1) }));
+        }
+        finally
+        {
+            transport.ForceStop.TrySetResult();
+            transport.Release.TrySetResult();
+        }
+    }
+
     [Test]
     public async Task CallerCancellationBeforeReadinessFinishesStartup()
     {
