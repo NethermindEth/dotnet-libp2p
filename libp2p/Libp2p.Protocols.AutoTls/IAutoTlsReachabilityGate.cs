@@ -21,8 +21,9 @@ public interface IAutoTlsReachabilityGate
     /// Whether <paramref name="announcedAddresses"/> are expected to be reachable from outside.
     /// </summary>
     /// <remarks>
-    /// Called before each issuance attempt, not before serving a certificate that is already held,
-    /// so a node that loses reachability keeps serving the certificate it has until expiry.
+    /// Called before each issuance or renewal attempt, never before serving a certificate already
+    /// held. A valid cached certificate is published first, so a node that restarts inside its
+    /// renewal window keeps serving it however this answers, and only the renewal waits.
     /// Returning <c>false</c> defers the attempt by <see cref="AutoTlsOptions.RetryDelay"/>.
     /// </remarks>
     ValueTask<bool> IsReachableAsync(IReadOnlyList<Multiaddress> announcedAddresses, CancellationToken ct);

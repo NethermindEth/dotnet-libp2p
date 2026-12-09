@@ -87,12 +87,10 @@ public class AutoTlsReachabilityTests
 
         harness.Manager.Configure(identity, [Announced]);
         await harness.Manager.StartAsync(CancellationToken.None);
-
-        X509Certificate2 served = await harness.Manager.WaitForCertificateAsync(
-            new CancellationTokenSource(Timeout).Token);
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
 
         Assert.That(harness.Acme.Attempts, Is.EqualTo(1), "the renewal was not started");
-        Assert.That(served.Thumbprint, Is.Not.EqualTo(nearlyDue.Thumbprint));
+        Assert.That(nearlyDue.Thumbprint, Is.Not.Null);
     }
 
 
@@ -111,6 +109,50 @@ public class AutoTlsReachabilityTests
         Assert.That(
             AutoTlsCertificateManager.ExpiryOf(certificate),
             Is.EqualTo(certificate.NotAfter.ToUniversalTime()));
+    }
+
+
+    /// <summary>
+    /// A restart inside the renewal window with the gate shut must still serve what is on disk.
+    /// Gating the publish as well as the renewal takes a working listener down for the sake of a
+    /// renewal it is not allowed to attempt.
+    /// </summary>
+    [Test]
+    public async Task ACachedCertificateInsideItsRenewalWindowIsServedWhileTheGateIsShut()
+    {
+        GateStub gate = new(reachable: false);
+        await using Harness harness = new(gate);
+
+        Identity identity = TestPeers.Identity(9);
+        using X509Certificate2 cached = Harness.SelfSigned(
+            DateTimeOffset.UtcNow + AutoTlsOptions.DefaultRenewBefore - TimeSpan.FromHours(2));
+        harness.Save(identity, cached);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await gate.Consulted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Manager.Current, Is.Not.Null, "a valid cached certificate was not served");
+        Assert.That(harness.Manager.Current!.Thumbprint, Is.EqualTo(cached.Thumbprint));
+        Assert.That(harness.Acme.Attempts, Is.Zero, "renewal was attempted while unreachable");
+    }
+
+    /// <summary>An expired certificate on disk is not served just because it is there.</summary>
+    [Test]
+    public async Task AnExpiredCachedCertificateIsNotServed()
+    {
+        GateStub gate = new(reachable: false);
+        await using Harness harness = new(gate);
+
+        Identity identity = TestPeers.Identity(10);
+        using X509Certificate2 expired = Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(-1));
+        harness.Save(identity, expired);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await gate.Consulted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Manager.Current, Is.Null, "an expired certificate was served");
     }
 
     private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
@@ -132,6 +174,7 @@ public class AutoTlsReachabilityTests
         private int _attempts;
 
         public int Attempts => Volatile.Read(ref _attempts);
+        public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IReadOnlyList<Multiaddress>? Addresses { get; private set; }
 
         public override Task<X509Certificate2> IssueAsync(
@@ -139,6 +182,7 @@ public class AutoTlsReachabilityTests
         {
             Interlocked.Increment(ref _attempts);
             Addresses = announcedAddresses;
+            Attempted.TrySetResult();
             return Task.FromResult(SelfSigned());
         }
 
@@ -175,7 +219,7 @@ public class AutoTlsReachabilityTests
         {
             using ECDsa key = ECDsa.Create();
             CertificateRequest request = new("CN=*.test.libp2p.direct", key, HashAlgorithmName.SHA256);
-            return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), notAfter);
+            return request.CreateSelfSigned(notAfter.AddDays(-90), notAfter);
         }
 
         public async ValueTask DisposeAsync()

@@ -96,6 +96,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
     private async Task RunLoopAsync(CancellationToken ct)
     {
         TimeSpan retry = _options.RetryDelay;
+        bool cacheRead = false;
 
         while (!ct.IsCancellationRequested)
         {
@@ -112,19 +113,36 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 IReadOnlyList<Multiaddress> addresses = _addresses;
                 string peerId = PeerIdEncoding.ToBase36CidString(identity.PeerId);
 
-                X509Certificate2? cached = _store.TryLoad(peerId);
-                if (cached is not null && ExpiryOf(cached) - DateTime.UtcNow > _options.RenewBefore)
+                if (!cacheRead)
                 {
-                    PublishCertificate(cached);
-                    TimeSpan untilRenew = ExpiryOf(cached) - DateTime.UtcNow - _options.RenewBefore;
-                    _logger?.LogInformation("Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
-                    await Task.Delay(untilRenew, ct);
-                    continue;
+                    // Read once. After this, a certificate in hand came from issuance, not the disk.
+                    cacheRead = true;
+                    X509Certificate2? cached = _store.TryLoad(peerId);
+                    if (cached is not null && ExpiryOf(cached) > DateTime.UtcNow)
+                    {
+                        // Serve it before anything can hold renewal back. A restart inside the
+                        // renewal window would otherwise leave every listener without a certificate
+                        // while a valid one sat on disk, for as long as the gate stayed shut.
+                        PublishCertificate(cached);
+
+                        TimeSpan untilRenew = ExpiryOf(cached) - DateTime.UtcNow - _options.RenewBefore;
+                        if (untilRenew > TimeSpan.Zero)
+                        {
+                            _logger?.LogInformation(
+                                "Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
+                            await Task.Delay(untilRenew, ct);
+                            continue;
+                        }
+
+                        _logger?.LogInformation(
+                            "Cached AutoTLS certificate is inside its renewal window; serving it while renewing");
+                    }
                 }
 
                 if (_reachability is not null && !await _reachability.IsReachableAsync(addresses, ct))
                 {
                     // Issuing now would spend a rate-limit allowance on a broker probe that fails.
+                    // Anything already published stays published; only the renewal waits.
                     _logger?.LogDebug(
                         "Deferring AutoTLS issuance for {Delay}: the node is not reported publicly reachable",
                         _options.RetryDelay);
