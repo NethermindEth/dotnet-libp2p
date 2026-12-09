@@ -20,6 +20,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
     private readonly AutoTlsOptions _options;
     private readonly FileCertificateStore _store;
     private readonly AcmeFlow _acme;
+    private readonly IAutoTlsReachabilityGate? _reachability;
     private readonly ILogger<AutoTlsCertificateManager>? _logger;
 
     private readonly TaskCompletionSource<X509Certificate2> _firstIssued =
@@ -35,11 +36,13 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         IOptions<AutoTlsOptions> options,
         FileCertificateStore store,
         AcmeFlow acme,
+        IAutoTlsReachabilityGate? reachability = null,
         ILogger<AutoTlsCertificateManager>? logger = null)
     {
         _options = options.Value;
         _store = store;
         _acme = acme;
+        _reachability = reachability;
         _logger = logger;
     }
 
@@ -116,6 +119,16 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                     TimeSpan untilRenew = cached.NotAfter - DateTime.UtcNow - _options.RenewBefore;
                     _logger?.LogInformation("Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
                     await Task.Delay(untilRenew, ct);
+                    continue;
+                }
+
+                if (_reachability is not null && !await _reachability.IsReachableAsync(addresses, ct))
+                {
+                    // Issuing now would spend a rate-limit allowance on a broker probe that fails.
+                    _logger?.LogDebug(
+                        "Deferring AutoTLS issuance for {Delay}: the node is not reported publicly reachable",
+                        _options.RetryDelay);
+                    await Task.Delay(_options.RetryDelay, ct);
                     continue;
                 }
 
