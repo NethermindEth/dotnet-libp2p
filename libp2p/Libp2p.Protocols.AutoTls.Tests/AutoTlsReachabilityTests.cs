@@ -66,6 +66,53 @@ public class AutoTlsReachabilityTests
         Assert.That(harness.Acme.Attempts, Is.EqualTo(1));
     }
 
+
+    /// <summary>
+    /// X509Certificate2.NotAfter is local time, so comparing it against DateTime.UtcNow is wrong by
+    /// this machine's UTC offset. A certificate just inside its renewal window is the case that
+    /// shows it: east of UTC the offset pushes it back outside, and the manager sleeps instead of
+    /// renewing. Here RenewBefore is 30 days and the certificate has 30 days less two hours left,
+    /// which any offset east of UTC+2 reads as not yet due.
+    /// </summary>
+    [Test]
+    public async Task ACertificateJustInsideItsRenewalWindowIsRenewed()
+    {
+        GateStub gate = new(reachable: true);
+        await using Harness harness = new(gate);
+
+        Identity identity = TestPeers.Identity(8);
+        using X509Certificate2 nearlyDue = Harness.SelfSigned(
+            DateTimeOffset.UtcNow + AutoTlsOptions.DefaultRenewBefore - TimeSpan.FromHours(2));
+        harness.Save(identity, nearlyDue);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        X509Certificate2 served = await harness.Manager.WaitForCertificateAsync(
+            new CancellationTokenSource(Timeout).Token);
+
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1), "the renewal was not started");
+        Assert.That(served.Thumbprint, Is.Not.EqualTo(nearlyDue.Thumbprint));
+    }
+
+
+    /// <summary>
+    /// Holds everywhere, including on a UTC machine where the bug cannot show itself behaviourally:
+    /// the expiry fed to a DateTime.UtcNow comparison must be UTC-kinded. NotAfter is Local-kinded
+    /// even when the offset is zero, so this catches a regression that CI's clock would hide.
+    /// </summary>
+    [Test]
+    public void TheExpiryUsedForComparisonIsUtc()
+    {
+        using X509Certificate2 certificate = Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(90));
+
+        Assert.That(certificate.NotAfter.Kind, Is.EqualTo(DateTimeKind.Local), "assumption changed");
+        Assert.That(AutoTlsCertificateManager.ExpiryOf(certificate).Kind, Is.EqualTo(DateTimeKind.Utc));
+        Assert.That(
+            AutoTlsCertificateManager.ExpiryOf(certificate),
+            Is.EqualTo(certificate.NotAfter.ToUniversalTime()));
+    }
+
     private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
     {
         public TaskCompletionSource Consulted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -95,18 +142,14 @@ public class AutoTlsReachabilityTests
             return Task.FromResult(SelfSigned());
         }
 
-        private static X509Certificate2 SelfSigned()
-        {
-            using ECDsa key = ECDsa.Create();
-            CertificateRequest request = new("CN=*.test.libp2p.direct", key, HashAlgorithmName.SHA256);
-            return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90));
-        }
+        private static X509Certificate2 SelfSigned() => Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(90));
     }
 
     /// <summary>A manager over a throwaway store directory, so no run reads another's certificate.</summary>
     private sealed class Harness : IAsyncDisposable
     {
         private readonly string _storePath;
+        private readonly FileCertificateStore _store;
 
         public Harness(IAutoTlsReachabilityGate? gate)
         {
@@ -117,13 +160,23 @@ public class AutoTlsReachabilityTests
                 RetryDelay = TimeSpan.FromMilliseconds(20),
             });
 
-            FileCertificateStore store = new(options);
-            Acme = new AcmeStub(options, store, new P2pForgeClient(new HttpClient(), options));
-            Manager = new AutoTlsCertificateManager(options, store, Acme, gate);
+            _store = new FileCertificateStore(options);
+            Acme = new AcmeStub(options, _store, new P2pForgeClient(new HttpClient(), options));
+            Manager = new AutoTlsCertificateManager(options, _store, Acme, gate);
         }
 
         public AcmeStub Acme { get; }
         public AutoTlsCertificateManager Manager { get; }
+
+        public void Save(Identity identity, X509Certificate2 certificate) =>
+            _store.Save(PeerIdEncoding.ToBase36CidString(identity.PeerId), certificate);
+
+        public static X509Certificate2 SelfSigned(DateTimeOffset notAfter)
+        {
+            using ECDsa key = ECDsa.Create();
+            CertificateRequest request = new("CN=*.test.libp2p.direct", key, HashAlgorithmName.SHA256);
+            return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), notAfter);
+        }
 
         public async ValueTask DisposeAsync()
         {

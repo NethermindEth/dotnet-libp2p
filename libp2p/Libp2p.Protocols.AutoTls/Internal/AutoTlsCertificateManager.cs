@@ -113,10 +113,10 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 string peerId = PeerIdEncoding.ToBase36CidString(identity.PeerId);
 
                 X509Certificate2? cached = _store.TryLoad(peerId);
-                if (cached is not null && cached.NotAfter - DateTime.UtcNow > _options.RenewBefore)
+                if (cached is not null && ExpiryOf(cached) - DateTime.UtcNow > _options.RenewBefore)
                 {
                     PublishCertificate(cached);
-                    TimeSpan untilRenew = cached.NotAfter - DateTime.UtcNow - _options.RenewBefore;
+                    TimeSpan untilRenew = ExpiryOf(cached) - DateTime.UtcNow - _options.RenewBefore;
                     _logger?.LogInformation("Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
                     await Task.Delay(untilRenew, ct);
                     continue;
@@ -136,7 +136,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 PublishCertificate(issued);
                 retry = _options.RetryDelay; // reset backoff on success
 
-                TimeSpan delay = issued.NotAfter - DateTime.UtcNow - _options.RenewBefore;
+                TimeSpan delay = ExpiryOf(issued) - DateTime.UtcNow - _options.RenewBefore;
                 if (delay < TimeSpan.Zero)
                 {
                     delay = TimeSpan.FromMinutes(1);
@@ -156,6 +156,15 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
             }
         }
     }
+
+    /// <summary>The certificate's expiry as UTC.</summary>
+    /// <remarks>
+    /// <see cref="X509Certificate2.NotAfter"/> is local time, so comparing it against
+    /// <see cref="DateTime.UtcNow"/> is wrong by this machine's offset: east of UTC a certificate
+    /// reads fresher than it is and an expired one looks valid, west of UTC it reads staler and
+    /// renewal starts early, spending rate-limit allowance it did not need to.
+    /// </remarks>
+    internal static DateTime ExpiryOf(X509Certificate2 certificate) => certificate.NotAfter.ToUniversalTime();
 
     private void PublishCertificate(X509Certificate2 cert)
     {
