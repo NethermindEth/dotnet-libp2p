@@ -10,58 +10,43 @@ namespace Libp2p.Protocols.PubsubPeerDiscovery.E2eTests;
 
 public class ReconnectionTests
 {
-    [Test]
-    public async Task Test_CanReconnect_AsListener()
+    [TestCase(0, TestName = "Test_CanReconnect_AsListener")]
+    [TestCase(1, TestName = "Test_CanReconnect_AsDialer")]
+    public async Task Test_CanReconnect(int disconnectingPeerIndex)
     {
-        string commonTopic = "test";
-
-        int totalCount = 2;
+        const string commonTopic = "test";
         await using PubsubE2eTestSetup test = new();
 
-        await test.AddPeersAsync(totalCount);
+        await test.AddPeersAsync(2);
         test.Subscribe(commonTopic);
-        foreach ((_, IPeerStore peerStore) in test.PeerStores.Skip(1))
+        test.PeerStores[1].Discover([.. test.Peers[0].ListenAddresses]);
+
+        await test.WaitForFullMeshAsync(commonTopic);
+
+        ILocalPeer peer = test.Peers[disconnectingPeerIndex];
+        ISession originalSession = peer.Sessions.Single();
+        TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        peer.OnConnected += OnConnected;
+        try
         {
-            peerStore.Discover([.. test.Peers[0].ListenAddresses]);
+            await originalSession.DisconnectAsync();
+            await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        finally
+        {
+            peer.OnConnected -= OnConnected;
         }
 
         await test.WaitForFullMeshAsync(commonTopic);
 
-        await DisconnectAsync(test.Peers[0]);
-
-        await test.WaitForBrokenMeshAsync(commonTopic);
-        TestContext.Out.WriteLine("Disconnected");
-
-        await test.WaitForFullMeshAsync(commonTopic);
-    }
-
-    [Test]
-    public async Task Test_CanReconnect_AsDialer()
-    {
-        string commonTopic = "test";
-
-        int totalCount = 2;
-        await using PubsubE2eTestSetup test = new();
-
-        await test.AddPeersAsync(totalCount);
-        test.Subscribe(commonTopic);
-        foreach ((_, IPeerStore peerStore) in test.PeerStores.Skip(1))
+        void OnConnected(ISession session)
         {
-            peerStore.Discover([.. test.Peers[0].ListenAddresses]);
+            if (!ReferenceEquals(session, originalSession) && session.RemotePeerId == originalSession.RemotePeerId)
+            {
+                reconnected.TrySetResult();
+            }
         }
-
-        await test.WaitForFullMeshAsync(commonTopic);
-
-        await DisconnectAsync(test.Peers[1]);
-
-        await test.WaitForBrokenMeshAsync(commonTopic);
-        TestContext.Out.WriteLine("Disconnected");
-
-        await test.WaitForFullMeshAsync(commonTopic);
     }
-
-    private static Task DisconnectAsync(ILocalPeer peer) =>
-        Task.WhenAll(peer.Sessions.Select(session => session.DisconnectAsync()));
 
     [Test]
     public async Task Test_CanTrace()
