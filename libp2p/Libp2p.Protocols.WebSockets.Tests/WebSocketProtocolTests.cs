@@ -91,7 +91,8 @@ public class WebSocketProtocolTests
         Multiaddress served = Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss");
         await using ServiceProvider services = new ServiceCollection()
             .AddSingleton<ITlsCertificateProvider, ImmediateProvider>()
-            .Configure<AutoTlsOptions>(options => options.AnnouncedAddresses = [served])
+            .Configure<AutoTlsOptions>(options =>
+                options.AnnouncedAddresses = [served, Multiaddress.Decode("/ip4/1.1.1.1/tcp/4001")])
             .AddLibp2p<WebSocketBuilder>()
             .BuildServiceProvider();
 
@@ -109,9 +110,61 @@ public class WebSocketProtocolTests
         Assert.That(listener.ListenAddresses.Select(a => a.ToString()), Is.EqualTo(new[] { expected }));
     }
 
-    private static async Task WaitUntil(Func<bool> condition)
+    /// <summary>
+    /// The broker dials the probe addresses before it publishes the challenge, so a secure WebSocket
+    /// endpoint cannot be among them however it was supplied -- including straight from
+    /// AnnouncedAddresses, which for a mapped node is exactly where it comes from.
+    /// </summary>
+    [Test]
+    public async Task AConfiguredSecureEndpointIsNotOfferedAsItsOwnProbe()
     {
-        for (int attempt = 0; attempt < 100 && !condition(); attempt++)
+        Multiaddress served = Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss");
+        Multiaddress reachable = Multiaddress.Decode("/ip4/1.1.1.1/tcp/4001");
+        ImmediateProvider provider = new();
+
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider>(provider)
+            .Configure<AutoTlsOptions>(options => options.AnnouncedAddresses = [served, reachable])
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+
+        IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer listener = peerFactory.Create();
+        await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        await WaitUntil(() => provider.Probes is not null);
+        Assert.That(provider.Probes!.Select(a => a.ToString()), Is.EqualTo(new[] { reachable.ToString() }),
+            "the endpoint being certified was offered as its own probe");
+    }
+
+    /// <summary>
+    /// A mapped node that configures only its secure endpoint has named nothing the broker can
+    /// dial, so no certificate is requested rather than one requested and refused.
+    /// </summary>
+    [Test]
+    public async Task NothingTheBrokerCanDialAsksForNoCertificate()
+    {
+        ImmediateProvider provider = new();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider>(provider)
+            .Configure<AutoTlsOptions>(options =>
+                options.AnnouncedAddresses = [Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss")])
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+
+        IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer listener = peerFactory.Create();
+        await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        await WaitUntil(() => false, attempts: 15);
+        Assert.That(provider.Probes, Is.Null, "a certificate was requested with nothing to dial");
+    }
+
+    private static async Task WaitUntil(Func<bool> condition, int attempts = 100)
+    {
+        for (int attempt = 0; attempt < attempts && !condition(); attempt++)
         {
             await Task.Delay(100);
         }
@@ -124,13 +177,17 @@ public class WebSocketProtocolTests
         X509Certificate2? ITlsCertificateProvider.Current => Current;
         public event Action<X509Certificate2>? CertificateChanged;
 
+        /// <summary>What the broker was asked to dial, or null if it was never asked.</summary>
+        public IReadOnlyList<Multiaddress>? Probes { get; private set; }
+
         public Task<X509Certificate2> WaitForCertificateAsync(CancellationToken ct)
         {
             CertificateChanged?.Invoke(Current);
             return Task.FromResult(Current);
         }
 
-        public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses) { }
+        public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses) =>
+            Probes = announcedAddresses;
 
         private static X509Certificate2 SelfSigned()
         {

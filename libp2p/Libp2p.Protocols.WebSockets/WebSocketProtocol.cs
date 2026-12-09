@@ -201,17 +201,20 @@ public sealed class WebSocketProtocol(
             return;
         }
 
+        // Configured addresses are taken as reachable, a hostname included, so only the rule that
+        // keeps a secure WebSocket out of its own probe applies to them.
         IReadOnlyList<Multiaddress> probeAddresses = options.AnnouncedAddresses is { Count: > 0 } configured
-            ? configured
+            ? ProbeCandidates(configured)
             : await WaitForProbeAddressesAsync(context.Peer, token);
 
         if (probeAddresses.Count is 0)
         {
             _logger?.LogWarning(
                 "Not requesting an AutoTLS certificate for {Endpoint}: the broker dials this peer "
-                + "before it issues, and this peer announces no public TCP or QUIC address it could "
-                + "dial. Listen on one as well, or set AutoTlsOptions.AnnouncedAddresses.",
-                listenAddr);
+                + "before it issues, and this peer offers no address it could dial that is already "
+                + "serving. Listen on a public TCP or QUIC address as well, or name one in "
+                + "AutoTlsOptions.AnnouncedAddresses.",
+                endpoint);
             return;
         }
 
@@ -263,10 +266,27 @@ public sealed class WebSocketProtocol(
         return [];
     }
 
+    /// <summary>
+    /// The addresses among <paramref name="addresses"/> that the broker could dial at all.
+    /// </summary>
+    /// <remarks>
+    /// A WebSocket address is never one: a secure one is the endpoint being certified and holds no
+    /// certificate until this issuance finishes, and a plain one is not a transport the broker is
+    /// documented to dial. This is the rule that holds however the address was supplied, including
+    /// straight from <see cref="AutoTlsOptions.AnnouncedAddresses"/>, which for a node behind a port
+    /// mapping is exactly where its secure endpoint comes from.
+    /// </remarks>
+    internal static Multiaddress[] ProbeCandidates(IEnumerable<Multiaddress> addresses) =>
+        [.. addresses.Where(address => !address.Has<MultiaddrWebSocket>() && !address.Has<WebSocketSecure>())];
+
+    /// <summary>The peer's own addresses that the broker could dial.</summary>
+    /// <remarks>
+    /// Stricter than <see cref="ProbeCandidates"/>: these were not configured by anyone, so an
+    /// address is only offered when its literal is a public candidate. A configured address is taken
+    /// on trust instead, since it may be a hostname whose reachability this cannot see.
+    /// </remarks>
     internal static Multiaddress[] ProbeAddresses(IEnumerable<Multiaddress> announced) =>
-        [.. announced
-            .Where(address => !address.Has<MultiaddrWebSocket>() && !address.Has<WebSocketSecure>())
-            .Where(address => address.IsPublicAddressCandidate())];
+        [.. ProbeCandidates(announced).Where(address => address.IsPublicAddressCandidate())];
 
     private static async Task ExchangeAsync(SocketWebSocket webSocket, IChannel upChannel, ILogger? logger, CancellationToken token)
     {

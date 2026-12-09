@@ -163,4 +163,27 @@ public class WebSocketAddressTests
         Assert.That(WebSocketProtocol.AnnouncedWssEndpoint(null), Is.Null);
         Assert.That(WebSocketProtocol.AnnouncedWssEndpoint([]), Is.Null);
     }
+
+    /// <summary>
+    /// A configured address is taken on trust: the node's operator said it is reachable, and it may
+    /// be a hostname whose address this code cannot see. Only the secure-WebSocket rule applies.
+    /// </summary>
+    [Test]
+    public void AConfiguredHostnameIsStillAProbeCandidate()
+    {
+        Multiaddress[] candidates = WebSocketProtocol.ProbeCandidates(
+        [
+            Multiaddress.Decode("/dns4/example.com/tcp/4001"),
+            Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss"),
+        ]);
+
+        Assert.That(candidates.Select(a => a.ToString()),
+            Is.EqualTo(new[] { "/dns4/example.com/tcp/4001" }));
+
+        // The same hostname is not offered when it was discovered rather than configured, because
+        // nothing has vouched for it.
+        Assert.That(
+            WebSocketProtocol.ProbeAddresses([Multiaddress.Decode("/dns4/example.com/tcp/4001")]),
+            Is.Empty);
+    }
 }
