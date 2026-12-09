@@ -200,4 +200,24 @@ public class AutoTlsDomainTests
                 Throws.TypeOf<ArgumentException>());
         });
     }
+
+    /// <summary>
+    /// An IPv4-mapped address sits in an IP6 component, so the DNS4 name that replaces it has to
+    /// replace that component. Looking for an IP4 component finds nothing and leaves the literal in
+    /// place, announcing an address no certificate covers.
+    /// </summary>
+    [Test]
+    public void AMappedAddressIsAnnouncedAsDns4OverTheIPv6Component()
+    {
+        PeerId peerId = TestPeers.PeerId(6);
+        Multiaddress? announced = AutoTlsDomain.TryGetForgeAddress(
+            Multiaddress.Decode("/ip6/::ffff:1.1.1.1/tcp/443/wss"), peerId);
+
+        Assert.That(announced, Is.Not.Null);
+        Assert.That(announced!.Has<IP6>(), Is.False, "the IPv6 component survived the rename");
+        Assert.That(announced.Has<DNS4>(), Is.True);
+        Assert.That(
+            announced.ToString(),
+            Is.EqualTo($"/dns4/1-1-1-1.{AutoTlsDomain.GetPeerDomain(peerId)}/tcp/443/wss"));
+    }
 }

@@ -105,8 +105,14 @@ public static class AutoTlsDomain
 
         string host = GetIpHost(peerId, ip, forgeDomain);
 
-        // A mapped address is named by the IPv4 it carries, so the forge answers it with an A record.
-        return ip.AddressFamily is AddressFamily.InterNetworkV6 && !ip.IsIPv4MappedToIPv6
+        // A mapped address is named by the IPv4 it carries, so the forge answers it with an A record
+        // -- but it reached us in an IP6 component, and that is the component to replace.
+        if (ip.IsIPv4MappedToIPv6)
+        {
+            return listenAddress.Clone().Replace<IP6, DNS4>(host);
+        }
+
+        return ip.AddressFamily is AddressFamily.InterNetworkV6
             ? listenAddress.Clone().Replace<IP6, DNS6>(host)
             : listenAddress.Clone().Replace<IP4, DNS4>(host);
     }
