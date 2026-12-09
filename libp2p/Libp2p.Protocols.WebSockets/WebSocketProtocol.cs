@@ -180,12 +180,6 @@ public sealed class WebSocketProtocol(
         Identity identity = context.Peer.Identity;
         AutoTlsOptions options = autoTlsOptions?.Value ?? new AutoTlsOptions();
 
-        // The broker probes these before it publishes the record, so they have to be addresses that
-        // already resolve: the literal endpoint, not the forge name that this issuance creates.
-        IReadOnlyList<Multiaddress> probeAddresses = options.AnnouncedAddresses is { Count: > 0 } configured
-            ? configured
-            : [listenAddr];
-
         Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(listenAddr, identity.PeerId, options.ForgeDomain);
         if (named is null)
         {
@@ -197,12 +191,62 @@ public sealed class WebSocketProtocol(
             return;
         }
 
+        IReadOnlyList<Multiaddress> probeAddresses = options.AnnouncedAddresses is { Count: > 0 } configured
+            ? configured
+            : await WaitForProbeAddressesAsync(context.Peer, token);
+
+        if (probeAddresses.Count is 0)
+        {
+            _logger?.LogWarning(
+                "Not requesting an AutoTLS certificate for {Endpoint}: the broker dials this peer "
+                + "before it issues, and this peer announces no public TCP or QUIC address it could "
+                + "dial. Listen on one as well, or set AutoTlsOptions.AnnouncedAddresses.",
+                listenAddr);
+            return;
+        }
+
         certificateProvider!.Configure(identity, probeAddresses);
         onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
 
         _logger?.LogDebug("Announcing WebSocket listener {Endpoint} as {Announced}", listenAddr, named);
         context.ListenerReady(named);
     }
+
+    /// <summary>The addresses the broker should dial to verify this peer before it issues.</summary>
+    /// <remarks>
+    /// Never this listener's own address. On a first issuance it holds no certificate, so a dial to
+    /// it cannot finish a handshake and the probe fails on the one address the peer was sure of.
+    /// What the broker needs is an endpoint already serving, which means a public TCP or QUIC
+    /// listener; a WebSocket address is excluded either because it is the address being certified or
+    /// because it is not one the broker is documented to dial.
+    /// <para>
+    /// Sibling listeners bind concurrently with this one, so a short wait covers this listener
+    /// simply getting there first. Startup gives every listener five seconds before cancelling it,
+    /// so an address still missing after twice that is not coming. Polled rather than observed: this
+    /// runs once per secure listener at startup, and the collection is small.
+    /// </para>
+    /// </remarks>
+    private async Task<Multiaddress[]> WaitForProbeAddressesAsync(ILocalPeer peer, CancellationToken token)
+    {
+        for (int attempt = 0; attempt < 20; attempt++)
+        {
+            Multiaddress[] probes = ProbeAddresses(peer.ListenAddresses.ToArray());
+            if (probes.Length > 0)
+            {
+                return probes;
+            }
+
+            _logger?.LogTrace("Waiting for an address the AutoTLS broker can dial");
+            await Task.Delay(TimeSpan.FromMilliseconds(500), token);
+        }
+
+        return [];
+    }
+
+    internal static Multiaddress[] ProbeAddresses(IEnumerable<Multiaddress> announced) =>
+        [.. announced
+            .Where(address => !address.Has<MultiaddrWebSocket>() && !address.Has<WebSocketSecure>())
+            .Where(address => address.IsPublicAddressCandidate())];
 
     private static async Task ExchangeAsync(SocketWebSocket webSocket, IChannel upChannel, ILogger? logger, CancellationToken token)
     {

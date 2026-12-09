@@ -73,4 +73,50 @@ public class WebSocketAddressTests
             () => WebSocketProtocol.ToListenEndpoint(Multiaddress.Decode("/dns4/example.com/tcp/443/wss")),
             Throws.TypeOf<Libp2pSetupException>());
     }
+
+    /// <summary>
+    /// The broker dials this peer to verify it before it publishes the challenge, so on a first
+    /// issuance the WSS listener being certified is the one address it cannot use: no certificate
+    /// exists yet for the handshake. Only an endpoint already serving counts.
+    /// </summary>
+    [Test]
+    public void TheCertifiedListenerIsNotItsOwnProbeAddress()
+    {
+        Multiaddress[] probes = WebSocketProtocol.ProbeAddresses(
+        [
+            Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss"),
+            Multiaddress.Decode("/ip4/1.1.1.1/tcp/4001"),
+        ]);
+
+        Assert.That(probes, Is.EqualTo(new[] { Multiaddress.Decode("/ip4/1.1.1.1/tcp/4001") }));
+    }
+
+    [Test]
+    public void AQuicAddressIsAProbeAddress()
+    {
+        Multiaddress[] probes = WebSocketProtocol.ProbeAddresses(
+            [Multiaddress.Decode("/ip4/1.1.1.1/udp/4001/quic-v1")]);
+
+        Assert.That(probes, Has.Length.EqualTo(1));
+    }
+
+    /// <summary>
+    /// Each of these leaves nothing for the broker to dial, which is reported rather than spent on
+    /// an issuance that cannot pass its probe.
+    /// </summary>
+    [TestCase("/ip4/1.1.1.1/tcp/443/wss", TestName = "only the address being certified")]
+    [TestCase("/ip4/1.1.1.1/tcp/443/ws", TestName = "only a plain WebSocket")]
+    [TestCase("/ip4/127.0.0.1/tcp/4001", TestName = "only loopback")]
+    [TestCase("/ip4/192.168.1.2/tcp/4001", TestName = "only private space")]
+    [TestCase("/ip4/203.0.113.7/tcp/4001", TestName = "only documentation space")]
+    public void AnAddressTheBrokerCannotDialIsNoProbeAddress(string address)
+    {
+        Assert.That(WebSocketProtocol.ProbeAddresses([Multiaddress.Decode(address)]), Is.Empty);
+    }
+
+    [Test]
+    public void NoAnnouncedAddressesMeansNoProbeAddress()
+    {
+        Assert.That(WebSocketProtocol.ProbeAddresses([]), Is.Empty);
+    }
 }
