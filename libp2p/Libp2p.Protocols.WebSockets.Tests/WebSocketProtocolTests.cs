@@ -79,6 +79,68 @@ public class WebSocketProtocolTests
             "loopback is not a name the forge serves, so no certificate should have been awaited");
     }
 
+/// <summary>
+    /// The whole secure path: a node bound privately but reachable on a public mapping announces the
+    /// forge name of the mapping, external port included, once its certificate exists. Announcing
+    /// the bound address would point peers at something unreachable, and the private literal is not
+    /// a name the forge serves at all.
+    /// </summary>
+    [Test]
+    public async Task AMappedSecureListenerIsAnnouncedUnderTheForgeNameOfItsPublicEndpoint()
+    {
+        Multiaddress served = Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss");
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider, ImmediateProvider>()
+            .Configure<AutoTlsOptions>(options => options.AnnouncedAddresses = [served])
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+
+        IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer listener = peerFactory.Create();
+
+        await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        string expected =
+            $"/dns4/1-1-1-1.{AutoTlsDomain.GetPeerDomain(listener.Identity.PeerId)}/tcp/443/wss";
+
+        // The revision replaces the bound address rather than joining it.
+        await WaitUntil(() => listener.ListenAddresses.Any(a => a.ToString() == expected));
+        Assert.That(listener.ListenAddresses.Select(a => a.ToString()), Is.EqualTo(new[] { expected }));
+    }
+
+    private static async Task WaitUntil(Func<bool> condition)
+    {
+        for (int attempt = 0; attempt < 100 && !condition(); attempt++)
+        {
+            await Task.Delay(100);
+        }
+    }
+
+    /// <summary>A provider that already holds a certificate, as a node with a cached one would.</summary>
+    private sealed class ImmediateProvider : ITlsCertificateProvider
+    {
+        public X509Certificate2 Current { get; } = SelfSigned();
+        X509Certificate2? ITlsCertificateProvider.Current => Current;
+        public event Action<X509Certificate2>? CertificateChanged;
+
+        public Task<X509Certificate2> WaitForCertificateAsync(CancellationToken ct)
+        {
+            CertificateChanged?.Invoke(Current);
+            return Task.FromResult(Current);
+        }
+
+        public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses) { }
+
+        private static X509Certificate2 SelfSigned()
+        {
+            using System.Security.Cryptography.ECDsa key = System.Security.Cryptography.ECDsa.Create();
+            CertificateRequest request = new(
+                "CN=*.libp2p.direct", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+            return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90));
+        }
+    }
+
     /// <summary>A certificate that never arrives, as an unreachable node's would not.</summary>
     private sealed class NeverIssuingProvider : ITlsCertificateProvider
     {

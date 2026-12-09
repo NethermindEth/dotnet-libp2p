@@ -3,7 +3,10 @@
 
 using System.Net;
 using Multiformats.Address;
+using Multiformats.Address.Protocols;
+using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
+using Nethermind.Libp2p.Protocols.AutoTls;
 using Nethermind.Libp2p.Protocols;
 
 namespace Libp2p.Protocols.WebSockets.Tests;
@@ -15,6 +18,8 @@ namespace Libp2p.Protocols.WebSockets.Tests;
 /// </summary>
 public class WebSocketAddressTests
 {
+    private static readonly PeerId PeerId = new Identity().PeerId;
+
     [TestCase("/ip4/1.2.3.4/tcp/443/wss", "wss", "1.2.3.4", 443)]
     [TestCase("/ip4/1.2.3.4/tcp/4001/ws", "ws", "1.2.3.4", 4001)]
     [TestCase("/dns/example.com/tcp/443/wss", "wss", "example.com", 443)]
@@ -118,5 +123,44 @@ public class WebSocketAddressTests
     public void NoAnnouncedAddressesMeansNoProbeAddress()
     {
         Assert.That(WebSocketProtocol.ProbeAddresses([]), Is.Empty);
+    }
+
+    /// <summary>
+    /// Behind a port mapping the bound address is private and the served one is not. Naming the
+    /// bound address announces somewhere nobody can reach, and on a private literal the forge
+    /// declines to name it at all.
+    /// </summary>
+    [Test]
+    public void AConfiguredPublicEndpointIsPreferredToTheBoundOne()
+    {
+        Multiaddress bound = Multiaddress.Decode("/ip4/192.168.1.5/tcp/8443/wss");
+        Multiaddress served = Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss");
+
+        Multiaddress? chosen = WebSocketProtocol.AnnouncedWssEndpoint([
+            Multiaddress.Decode("/ip4/1.1.1.1/tcp/4001"),
+            served,
+        ]);
+
+        Assert.That(chosen, Is.EqualTo(served));
+        Assert.That(AutoTlsDomain.TryGetForgeAddress(bound, PeerId), Is.Null,
+            "the bound private address cannot be named at all");
+
+        Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(chosen!, PeerId);
+        Assert.That(named!.Get<TCP>().ToString(), Is.EqualTo("443"), "the external port was lost");
+        Assert.That(named.ToString(), Does.StartWith("/dns4/1-1-1-1."));
+    }
+
+    [TestCase("/ip4/1.1.1.1/tcp/443/ws", TestName = "a plain WebSocket is not a secure endpoint")]
+    [TestCase("/ip4/1.1.1.1/tcp/4001", TestName = "a TCP address is not a WebSocket endpoint")]
+    public void OnlyASecureWebSocketEntryIsTakenAsTheEndpoint(string address)
+    {
+        Assert.That(WebSocketProtocol.AnnouncedWssEndpoint([Multiaddress.Decode(address)]), Is.Null);
+    }
+
+    [Test]
+    public void NoConfiguredAddressesLeavesTheBoundEndpointInPlace()
+    {
+        Assert.That(WebSocketProtocol.AnnouncedWssEndpoint(null), Is.Null);
+        Assert.That(WebSocketProtocol.AnnouncedWssEndpoint([]), Is.Null);
     }
 }

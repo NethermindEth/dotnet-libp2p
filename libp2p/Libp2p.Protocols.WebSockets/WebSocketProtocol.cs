@@ -180,14 +180,24 @@ public sealed class WebSocketProtocol(
         Identity identity = context.Peer.Identity;
         AutoTlsOptions options = autoTlsOptions?.Value ?? new AutoTlsOptions();
 
-        Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(listenAddr, identity.PeerId, options.ForgeDomain);
+        // A node behind a port mapping binds privately and serves publicly, so the endpoint worth
+        // naming is the configured one, external port included. Nobody can reach the bound address.
+        Multiaddress endpoint = AnnouncedWssEndpoint(options.AnnouncedAddresses) ?? listenAddr;
+
+        Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(endpoint, identity.PeerId, options.ForgeDomain);
         if (named is null)
         {
-            // Not an address the forge names, so there is nothing to revise it to. The literal stays
-            // announced, and a dialer can still reach it with a certificate of its own trust.
+            // Not an address the forge names, so there is nothing to revise it to. A dialer can
+            // still reach it with a certificate of its own trust -- but it has to be told the
+            // endpoint that serves, which behind a mapping is not the one bound to.
             _logger?.LogDebug(
-                "WebSocket listener {Endpoint} is not an address the forge names; announcing the literal",
-                listenAddr);
+                "WebSocket endpoint {Endpoint} is not an address the forge names; announcing it as it stands",
+                endpoint);
+            if (!ReferenceEquals(endpoint, listenAddr))
+            {
+                context.ListenerReady(endpoint);
+            }
+
             return;
         }
 
@@ -211,6 +221,16 @@ public sealed class WebSocketProtocol(
         _logger?.LogDebug("Announcing WebSocket listener {Endpoint} as {Announced}", listenAddr, named);
         context.ListenerReady(named);
     }
+
+    /// <summary>The configured secure WebSocket endpoint this listener serves, if there is one.</summary>
+    /// <remarks>
+    /// <see cref="AutoTlsOptions.AnnouncedAddresses"/> describes where the node is reachable, which
+    /// behind a port mapping is neither the address nor the port it bound to. The first secure
+    /// WebSocket entry is taken: the options carry one list for the whole node, so a node running
+    /// two secure WebSocket listeners cannot say which belongs to which.
+    /// </remarks>
+    internal static Multiaddress? AnnouncedWssEndpoint(IReadOnlyList<Multiaddress>? announced) =>
+        announced?.FirstOrDefault(address => address.Has<WebSocketSecure>());
 
     /// <summary>The addresses the broker should dial to verify this peer before it issues.</summary>
     /// <remarks>
