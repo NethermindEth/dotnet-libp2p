@@ -50,7 +50,7 @@ public class WebSocketProtocolTests
         Assert.That(response, Is.EqualTo(42));
     }
 
-/// <summary>
+    /// <summary>
     /// Startup waits five seconds for a listener and cancels it on timeout, while an AutoTLS
     /// issuance takes an ACME round trip and a DNS propagation delay. A secure listener must
     /// therefore announce the endpoint it bound to and revise it later, never hold startup on the
@@ -79,7 +79,7 @@ public class WebSocketProtocolTests
             "loopback is not a name the forge serves, so no certificate should have been awaited");
     }
 
-/// <summary>
+    /// <summary>
     /// The whole secure path: a node bound privately but reachable on a public mapping announces the
     /// forge name of the mapping, external port included, once its certificate exists. Announcing
     /// the bound address would point peers at something unreachable, and the private literal is not

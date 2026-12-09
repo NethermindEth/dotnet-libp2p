@@ -95,9 +95,10 @@ public class AutoTlsReachabilityTests
 
 
     /// <summary>
-    /// Holds everywhere, including on a UTC machine where the bug cannot show itself behaviourally:
-    /// the expiry fed to a DateTime.UtcNow comparison must be UTC-kinded. NotAfter is Local-kinded
-    /// even when the offset is zero, so this catches a regression that CI's clock would hide.
+    /// Holds everywhere, including on a UTC machine, where no behavior can show the bug: the
+    /// expiry fed to a DateTime.UtcNow comparison must have DateTimeKind.Utc. NotAfter carries
+    /// DateTimeKind.Local even when the offset is zero, so this catches a regression that CI's
+    /// clock would otherwise hide.
     /// </summary>
     [Test]
     public void TheExpiryUsedForComparisonIsUtc()

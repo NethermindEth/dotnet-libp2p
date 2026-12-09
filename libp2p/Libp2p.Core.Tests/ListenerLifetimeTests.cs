@@ -44,7 +44,7 @@ public class ListenerLifetimeTests
         Assert.That(peer.ListenAddresses, Is.Empty);
     }
 
-/// <summary>
+    /// <summary>
     /// A transport that can only name itself after it is bound -- a WSS listener waiting on its
     /// certificate -- announces the bound address first so startup is not held on that wait, then
     /// revises it. Startup must not wait again, and the stale address must not linger.
