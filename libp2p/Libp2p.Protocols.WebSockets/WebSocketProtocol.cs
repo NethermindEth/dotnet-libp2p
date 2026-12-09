@@ -20,8 +20,11 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.Utils;
 using Nethermind.Libp2p.Protocols.AutoTls;
+using System.Runtime.CompilerServices;
 using MultiaddrWebSocket = Multiformats.Address.Protocols.WebSocket;
 using SocketWebSocket = System.Net.WebSockets.WebSocket;
+
+[assembly: InternalsVisibleTo("Nethermind.Libp2p.Protocols.WebSockets.Tests")]
 
 namespace Nethermind.Libp2p.Protocols;
 
@@ -230,7 +233,7 @@ public sealed class WebSocketProtocol(ILoggerFactory? loggerFactory = null, ITls
     private static Multiaddress ToWebSocketMultiAddress(IPAddress address, PeerId peerId) =>
         Multiaddress.Decode($"/{(address.AddressFamily is AddressFamily.InterNetwork ? "ip4" : "ip6")}/{address}/tcp/0/ws/p2p/{peerId}");
 
-    private static IPEndPoint ToListenEndpoint(Multiaddress address)
+    internal static IPEndPoint ToListenEndpoint(Multiaddress address)
     {
         MultiaddressProtocol hostProtocol = address.Has<IP4>() ? address.Get<IP4>()
             : address.Has<IP6>() ? address.Get<IP6>()
@@ -265,7 +268,7 @@ public sealed class WebSocketProtocol(ILoggerFactory? loggerFactory = null, ITls
         return listenAddr.ReplaceOrAdd<TCP>(new Uri(boundAddress).Port);
     }
 
-    private static Uri ToUri(Multiaddress address)
+    internal static Uri ToUri(Multiaddress address)
     {
         string scheme = address.Has<WebSocketSecure>() ? "wss" : "ws";
         string host = GetHost(address);
