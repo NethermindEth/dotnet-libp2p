@@ -482,6 +482,7 @@ public class IdentifyPeerRecordTests
             ? new IdentifyPushProtocol(stack, settings, peerStore).ListenAsync(channel, context)
             : new IdentifyProtocol(stack, settings, peerStore).DialAsync(channel, context);
         await channel.Reverse.WriteSizeAndProtobufAsync(identify);
+        await channel.Reverse.WriteEofAsync();
         await read;
     }
 
