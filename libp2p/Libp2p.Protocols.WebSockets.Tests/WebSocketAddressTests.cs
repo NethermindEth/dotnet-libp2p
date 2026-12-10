@@ -186,4 +186,55 @@ public class WebSocketAddressTests
             WebSocketProtocol.ProbeAddresses([Multiaddress.Decode("/dns4/example.com/tcp/4001")]),
             Is.Empty);
     }
+
+    /// <summary>What the node was configured with wins, when any of it is reachable by the broker.</summary>
+    [Test]
+    public void ConfiguredProbesWinOverTheNodesOwn()
+    {
+        Multiaddress[] probes = WebSocketProtocol.SelectProbes(
+            configured: [Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss"), Multiaddress.Decode("/dns4/example.com/tcp/4001")],
+            announced: [Multiaddress.Decode("/ip4/8.8.8.8/tcp/4001")]);
+
+        Assert.That(probes.Select(a => a.ToString()), Is.EqualTo(new[] { "/dns4/example.com/tcp/4001" }));
+    }
+
+    /// <summary>
+    /// A mapped node naturally configures only its /wss mapping. That names nothing the broker can
+    /// dial, but the node's own TCP listener does, so giving up would refuse a certificate the node
+    /// could have had.
+    /// </summary>
+    [Test]
+    public void AConfigurationWithNothingReachableFallsBackToTheNodesOwn()
+    {
+        Multiaddress[] probes = WebSocketProtocol.SelectProbes(
+            configured: [Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss")],
+            announced: [Multiaddress.Decode("/ip4/8.8.8.8/tcp/4001")]);
+
+        Assert.That(probes.Select(a => a.ToString()), Is.EqualTo(new[] { "/ip4/8.8.8.8/tcp/4001" }));
+    }
+
+    [Test]
+    public void NoConfigurationUsesTheNodesOwn()
+    {
+        Multiaddress[] probes = WebSocketProtocol.SelectProbes(
+            configured: null,
+            announced: [Multiaddress.Decode("/ip4/8.8.8.8/tcp/4001")]);
+
+        Assert.That(probes, Has.Length.EqualTo(1));
+    }
+
+    /// <summary>
+    /// The fallback keeps the stricter rule: a hostname is trusted when configured, not when it was
+    /// merely found among the node's own addresses.
+    /// </summary>
+    [TestCase("/ip4/127.0.0.1/tcp/4001", TestName = "loopback")]
+    [TestCase("/dns4/example.com/tcp/4001", TestName = "an unvouched hostname")]
+    public void NothingReachableEitherWayYieldsNoProbe(string announced)
+    {
+        Assert.That(
+            WebSocketProtocol.SelectProbes(
+                configured: [Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss")],
+                announced: [Multiaddress.Decode(announced)]),
+            Is.Empty);
+    }
 }

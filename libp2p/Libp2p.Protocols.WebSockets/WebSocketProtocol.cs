@@ -201,11 +201,8 @@ public sealed class WebSocketProtocol(
             return;
         }
 
-        // Configured addresses are taken as reachable, a hostname included, so only the rule that
-        // keeps a secure WebSocket out of its own probe applies to them.
-        IReadOnlyList<Multiaddress> probeAddresses = options.AnnouncedAddresses is { Count: > 0 } configured
-            ? ProbeCandidates(configured)
-            : await WaitForProbeAddressesAsync(context.Peer, token);
+        IReadOnlyList<Multiaddress> probeAddresses =
+            await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
 
         if (probeAddresses.Count is 0)
         {
@@ -249,11 +246,14 @@ public sealed class WebSocketProtocol(
     /// runs once per secure listener at startup, and the collection is small.
     /// </para>
     /// </remarks>
-    private async Task<Multiaddress[]> WaitForProbeAddressesAsync(ILocalPeer peer, CancellationToken token)
+    private async Task<Multiaddress[]> WaitForProbeAddressesAsync(
+        ILocalPeer peer,
+        IReadOnlyList<Multiaddress>? configured,
+        CancellationToken token)
     {
         for (int attempt = 0; attempt < 20; attempt++)
         {
-            Multiaddress[] probes = ProbeAddresses(peer.ListenAddressesSnapshot);
+            Multiaddress[] probes = SelectProbes(configured, peer.ListenAddressesSnapshot);
             if (probes.Length > 0)
             {
                 return probes;
@@ -264,6 +264,23 @@ public sealed class WebSocketProtocol(
         }
 
         return [];
+    }
+
+    /// <summary>The addresses to offer the broker, preferring what the node was configured with.</summary>
+    /// <remarks>
+    /// Configured addresses come first, since the operator knows where the node is reachable, and
+    /// only the rule keeping a secure WebSocket out of its own probe is applied to them. A
+    /// configuration naming nothing the broker can dial -- a mapped node that lists only its
+    /// <c>/wss</c> endpoint, which is the natural thing to write -- falls through to the node's own
+    /// listeners rather than giving up, because a live TCP or QUIC listener serves the purpose just
+    /// as well.
+    /// </remarks>
+    internal static Multiaddress[] SelectProbes(
+        IReadOnlyList<Multiaddress>? configured,
+        IReadOnlyList<Multiaddress> announced)
+    {
+        Multiaddress[] fromConfigured = configured is { Count: > 0 } ? ProbeCandidates(configured) : [];
+        return fromConfigured.Length > 0 ? fromConfigured : ProbeAddresses(announced);
     }
 
     /// <summary>
