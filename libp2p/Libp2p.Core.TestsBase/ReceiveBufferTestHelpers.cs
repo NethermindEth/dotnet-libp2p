@@ -79,14 +79,14 @@ public sealed class ReceiveTestChannel : IChannel
             => (Channels.IOResult)await ((IWriter)this).WriteAsync(buffer, length, offset, cancellation);
     }
 
-    public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+    public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
     {
-        foreach (ReadOnlyMemory<byte> memory in bytes) _published.Add(memory);
+        _published.Add(bytes);
         WriteStarted.TrySetResult();
         if (WriteFailure is not null) throw WriteFailure;
         if (Rejection is { } rejection) return rejection;
         IOResult result = await _channel.WriteAsync(bytes, token);
-        if (result == IOResult.Ok) _acknowledged.Writer.TryWrite(checked((int)bytes.Length));
+        if (result == IOResult.Ok) _acknowledged.Writer.TryWrite(bytes.Length);
         return result;
     }
 
@@ -104,11 +104,13 @@ public sealed class ReceiveTestChannel : IChannel
         Assert.That(received, Is.EqualTo(length));
     }
 
-    public async Task<ReadOnlySequence<byte>> ReadFragmentsAsync(
+    /// <summary>Reads the fragments as one result. The caller disposes it.</summary>
+    public async Task<ReadResult> ReadFragmentsAsync(
         Func<ReadOnlyMemory<byte>, Task> send, byte[] expected, int[] fragmentLengths, CancellationToken token)
     {
         Assert.That(fragmentLengths.Sum(), Is.EqualTo(expected.Length - 1));
         Task<ReadResult> reading = Upper.ReadAsync(expected.Length, ReadBlockingMode.WaitAll, token).AsTask();
+        bool transferred = false;
         try
         {
             int offset = 0;
@@ -125,12 +127,16 @@ public sealed class ReceiveTestChannel : IChannel
             await WaitForBytesAsync(1, token);
             Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
             Assert.That(result.Data.ToArray(), Is.EqualTo(expected));
-            return result.Data;
+            transferred = true;
+            return result;
         }
         finally
         {
             if (!reading.IsCompleted) await CloseAsync();
-            await reading.WaitAsync(TimeSpan.FromSeconds(5));
+            if (!transferred)
+            {
+                using ReadResult unused = await reading.WaitAsync(TimeSpan.FromSeconds(5));
+            }
         }
     }
 

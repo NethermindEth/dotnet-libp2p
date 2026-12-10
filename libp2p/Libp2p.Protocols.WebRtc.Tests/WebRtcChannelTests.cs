@@ -5,7 +5,6 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Metrics;
 using Nethermind.Libp2p.Protocols.WebRtc.Dto;
 using Nethermind.Libp2p.Protocols.WebRtc.Internals;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 
@@ -27,10 +26,10 @@ public class WebRtcChannelTests
         await using WebRtcChannel a = new(channelA);
         await using WebRtcChannel b = new(channelB);
 
-        await a.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2, 3 }));
+        await a.WriteAsync(new byte[] { 1, 2, 3 });
         Assert.That(await ReadPayload(b), Is.EqualTo(new byte[] { 1, 2, 3 }));
 
-        await b.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 4, 5 }));
+        await b.WriteAsync(new byte[] { 4, 5 });
         Assert.That(await ReadPayload(a), Is.EqualTo(new byte[] { 4, 5 }));
     }
 
@@ -44,7 +43,7 @@ public class WebRtcChannelTests
         byte[] payload = new byte[WebRtcFraming.MaxPayloadSize(false) * 3 + 123];
         new Random(1234).NextBytes(payload);
 
-        await a.WriteAsync(new ReadOnlySequence<byte>(payload));
+        await a.WriteAsync(payload);
 
         List<byte> received = [];
         while (received.Count < payload.Length)
@@ -96,9 +95,9 @@ public class WebRtcChannelTests
         Assert.That(Flags(channelA), Is.EqualTo(new[] { Message.Types.Flag.Fin }));
         Assert.That(Flags(channelB), Is.EqualTo(new[] { Message.Types.Flag.FinAck }));
         Assert.That((await b.ReadAsync(1)).Result, Is.EqualTo(IOResult.Ended));
-        Assert.That(await a.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })), Is.EqualTo(IOResult.Ended));
+        Assert.That(await a.WriteAsync(new byte[] { 1 }), Is.EqualTo(IOResult.Ended));
 
-        await b.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 9 }));
+        await b.WriteAsync(new byte[] { 9 });
         Assert.That(await ReadPayload(a), Is.EqualTo(new byte[] { 9 }));
     }
 
@@ -112,7 +111,7 @@ public class WebRtcChannelTests
         await a.CloseAsync().AsTask().WaitAsync(TestTimeout);
 
         // As after WriteEofAsync, and as Core.Channel reports it: the close was orderly, not an abort.
-        Assert.That(await a.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })), Is.EqualTo(IOResult.Ended));
+        Assert.That(await a.WriteAsync(new byte[] { 1 }), Is.EqualTo(IOResult.Ended));
         Assert.That(Flags(channelA), Does.Not.Contain(Message.Types.Flag.ResetStream));
     }
 
@@ -140,7 +139,7 @@ public class WebRtcChannelTests
         await b.CloseReadAsync();
 
         // A peer-driven stop is distinct from the local write half ending after WriteEofAsync.
-        Assert.That(await a.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })), Is.EqualTo(IOResult.Aborted));
+        Assert.That(await a.WriteAsync(new byte[] { 1 }), Is.EqualTo(IOResult.Aborted));
         Assert.That(channelA.SentFrames, Is.Empty);
         Assert.That(Flags(channelB), Is.EqualTo(new[] { Message.Types.Flag.StopSending }));
         Assert.That((await b.ReadAsync(1)).Result, Is.EqualTo(IOResult.Aborted));
@@ -168,14 +167,14 @@ public class WebRtcChannelTests
         await using WebRtcChannel a = new(channelA);
         await using WebRtcChannel b = new(channelB);
 
-        await a.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }));
+        await a.WriteAsync(new byte[] { 1 });
         await a.AbortAsync();
 
         Assert.That(Flags(channelA), Is.EqualTo(new[] { Message.Types.Flag.ResetStream }));
         Assert.That((await a.ReadAsync(1)).Result, Is.EqualTo(IOResult.Aborted));
-        Assert.That(await a.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 })), Is.EqualTo(IOResult.Aborted));
+        Assert.That(await a.WriteAsync(new byte[] { 2 }), Is.EqualTo(IOResult.Aborted));
         Assert.That((await b.ReadAsync(1)).Result, Is.EqualTo(IOResult.Aborted));
-        Assert.That(await b.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 })), Is.EqualTo(IOResult.Aborted));
+        Assert.That(await b.WriteAsync(new byte[] { 2 }), Is.EqualTo(IOResult.Aborted));
         Assert.That(a.GetAwaiter().IsCompleted, Is.True);
         Assert.That(b.GetAwaiter().IsCompleted, Is.True);
     }
@@ -190,7 +189,7 @@ public class WebRtcChannelTests
         Assert.DoesNotThrow(() => channel.Deliver([0xFF, 0xFF, 0x01]));
 
         Assert.That((await stream.ReadAsync(1)).Result, Is.EqualTo(IOResult.Aborted));
-        Assert.That(await stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })), Is.EqualTo(IOResult.Aborted));
+        Assert.That(await stream.WriteAsync(new byte[] { 1 }), Is.EqualTo(IOResult.Aborted));
         Assert.That(channel.IsClosed, Is.True);
     }
 
@@ -209,8 +208,8 @@ public class WebRtcChannelTests
         channel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
         await using WebRtcChannel stream = new(channel);
 
-        Task first = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token).AsTask();
-        Task second = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 }), token).AsTask();
+        Task first = stream.WriteAsync(new byte[] { 1 }, token).AsTask();
+        Task second = stream.WriteAsync(new byte[] { 2 }, token).AsTask();
 
         await Task.Delay(100, token);
         Assert.That(first.IsCompleted, Is.False, "the first write must park on congestion");
@@ -236,9 +235,9 @@ public class WebRtcChannelTests
         channel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
         await using WebRtcChannel stream = new(channel);
 
-        Task<IOResult> holding = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token).AsTask();
+        Task<IOResult> holding = stream.WriteAsync(new byte[] { 1 }, token).AsTask();
         await Task.Delay(100, token);
-        Task<IOResult> queued = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 }), token).AsTask();
+        Task<IOResult> queued = stream.WriteAsync(new byte[] { 2 }, token).AsTask();
         await Task.Delay(100, token);
 
         Assert.That(holding.IsCompleted, Is.False, "the first write must be parked on congestion");
@@ -281,7 +280,7 @@ public class WebRtcChannelTests
             }
         };
 
-        Task<IOResult> write = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token).AsTask();
+        Task<IOResult> write = stream.WriteAsync(new byte[] { 1 }, token).AsTask();
 
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5), token), Is.EqualTo(IOResult.Aborted),
             "a write whose peer stopped reading must end, not hang");
@@ -294,7 +293,7 @@ public class WebRtcChannelTests
         channel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
         await using WebRtcChannel stream = new(channel);
 
-        Task<IOResult> write = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[WebRtcFraming.MaxPayloadSize(false) * 2])).AsTask();
+        Task<IOResult> write = stream.WriteAsync(new byte[WebRtcFraming.MaxPayloadSize(false) * 2]).AsTask();
 
         Assert.That(write.IsCompleted, Is.False);
         Assert.That(channel.SentFrames, Is.Empty);
@@ -307,7 +306,7 @@ public class WebRtcChannelTests
 
     private static async Task<byte[]> ReadPayload(WebRtcChannel channel)
     {
-        ReadResult read = await channel.ReadAsync(0, ReadBlockingMode.WaitAny).AsTask().WaitAsync(TestTimeout);
+        using ReadResult read = await channel.ReadAsync(0, ReadBlockingMode.WaitAny).AsTask().WaitAsync(TestTimeout);
         Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
         return read.Data.ToArray();
     }
@@ -366,7 +365,7 @@ public class WebRtcChannelTests
         // The read half being complete already drops the payload, so that assertion alone cannot
         // see the guard disappear. What the guard prevents is treating the stray frame as an
         // overflow and failing a stream whose write half is still perfectly usable.
-        Assert.That(await stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })), Is.EqualTo(IOResult.Ok),
+        Assert.That(await stream.WriteAsync(new byte[] { 1 }), Is.EqualTo(IOResult.Ok),
             "a stray post-FIN payload must not fail the still-open write half");
     }
 
@@ -381,7 +380,7 @@ public class WebRtcChannelTests
         channel.Deliver(WebRtcFraming.Encode(null, new byte[] { 9 }));
 
         Assert.That(channel.IsClosed, Is.False);
-        Assert.That(await stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token), Is.EqualTo(IOResult.Ok),
+        Assert.That(await stream.WriteAsync(new byte[] { 1 }, token), Is.EqualTo(IOResult.Ok),
             "data in flight when STOP_SENDING left must not fail the still-open write half");
     }
 
@@ -394,7 +393,7 @@ public class WebRtcChannelTests
 
         channel.Deliver(WebRtcFraming.Encode(Message.Types.Flag.Fin, new byte[] { 4, 2 }));
 
-        ReadResult payload = await stream.ReadAsync(2, token: token);
+        using ReadResult payload = await stream.ReadAsync(2, token: token);
         Assert.That(payload.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(payload.Data.ToArray(), Is.EqualTo(new byte[] { 4, 2 }));
         Assert.That((await stream.ReadAsync(1, token: token)).Result, Is.EqualTo(IOResult.Ended));
@@ -422,7 +421,7 @@ public class WebRtcChannelTests
         await using WebRtcChannel stream = new(channel);
         channel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
 
-        Task<IOResult> write = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = stream.WriteAsync(new byte[] { 1 }).AsTask();
         await Task.Delay(20);
         Assert.That(write.IsCompleted, Is.False, "write should be parked on backpressure");
 
@@ -439,7 +438,7 @@ public class WebRtcChannelTests
         await using WebRtcChannel stream = new(channel);
         channel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
 
-        Task<IOResult> write = stream.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = stream.WriteAsync(new byte[] { 1 }).AsTask();
         await Task.Delay(20);
         Assert.That(write.IsCompleted, Is.False);
 
@@ -490,11 +489,11 @@ public class WebRtcChannelTests
         await using WebRtcChannel local = new(localDataChannel, TimeSpan.FromSeconds(30));
         WebRtcChannel remote = new(remoteDataChannel);
 
-        Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 }), token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await remote.WriteAsync(new byte[] { 1, 2 }, token), Is.EqualTo(IOResult.Ok));
         await remote.CloseAsync().AsTask().WaitAsync(TestTimeout, token);
         await remote.DisposeAsync();
 
-        ReadResult answer = await local.ReadAsync(2, token: token);
+        using ReadResult answer = await local.ReadAsync(2, token: token);
         Assert.That(answer.Data.ToArray(), Is.EqualTo(new byte[] { 1, 2 }));
         await local.CloseAsync().AsTask().WaitAsync(TestTimeout, token);
 
@@ -575,13 +574,13 @@ public class WebRtcChannelTests
         new Random(7).NextBytes(payload);
         foreach (Range part in new[] { 0..30, 30..61, 61..100 })
         {
-            await sender.WriteAsync(new ReadOnlySequence<byte>(payload[part]));
+            await sender.WriteAsync(payload[part]);
         }
 
         Assert.That(channelA.SentFrames, Has.Count.EqualTo(3));
 
         using CancellationTokenSource cts = new(TestTimeout);
-        ReadResult read = await channel.ReadAsync(100, ReadBlockingMode.WaitAll, cts.Token);
+        using ReadResult read = await channel.ReadAsync(100, ReadBlockingMode.WaitAll, cts.Token);
 
         Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(read.Data.ToArray(), Is.EqualTo(payload));
@@ -598,7 +597,7 @@ public class WebRtcChannelTests
 
         Assert.That(Flags(channelA), Is.EqualTo(new[] { Message.Types.Flag.Fin, Message.Types.Flag.StopSending }));
         Assert.That(Flags(channelB), Is.EqualTo(new[] { Message.Types.Flag.FinAck }));
-        Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })), Is.EqualTo(IOResult.Aborted));
+        Assert.That(await remote.WriteAsync(new byte[] { 1 }), Is.EqualTo(IOResult.Aborted));
     }
 
     [Test]
@@ -644,7 +643,7 @@ public class WebRtcChannelTests
         await using WebRtcChannel channel = new(channelA);
         await using WebRtcChannel remote = new(channelB);
 
-        await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 }));
+        await remote.WriteAsync(new byte[] { 1, 2 });
         await remote.WriteEofAsync().AsTask().WaitAsync(TestTimeout);
         await channel.CloseAsync().AsTask().WaitAsync(TestTimeout);
 
@@ -720,7 +719,7 @@ public class WebRtcChannelTests
 
         // And the failure still reaches a reader as an abort.
         using CancellationTokenSource cts = new(TestTimeout);
-        ReadResult read = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, cts.Token);
+        using ReadResult read = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, cts.Token);
         Assert.That(read.Result, Is.EqualTo(IOResult.Aborted));
     }
 
@@ -739,7 +738,7 @@ public class WebRtcChannelTests
         await remote.WriteEofAsync().AsTask().WaitAsync(TestTimeout);
 
         using CancellationTokenSource cts = new(TestTimeout);
-        ReadResult read = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, cts.Token);
+        using ReadResult read = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, cts.Token);
 
         Assert.That(read.Result, Is.EqualTo(IOResult.Ended));
         Assert.That(channel.GetAwaiter().IsCompleted, Is.True);
@@ -754,7 +753,7 @@ public class WebRtcChannelTests
         await channelA.SendAsync(WebRtcFraming.Encode(Message.Types.Flag.Fin, null));
 
         using CancellationTokenSource cts = new(TestTimeout);
-        ReadResult read = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, cts.Token);
+        using ReadResult read = await channel.ReadAsync(1, ReadBlockingMode.WaitAll, cts.Token);
 
         Assert.That(read.Result, Is.EqualTo(IOResult.Ended));
 
@@ -833,7 +832,7 @@ public class WebRtcChannelTests
             Assert.That(duringClose.Result, Is.EqualTo(IOResult.Ok));
             Assert.That(duringClose.Data.IsEmpty, Is.True);
             Assert.That((await channel.ReadAsync(1, token: token)).Result, Is.EqualTo(IOResult.Aborted));
-            Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await channel.WriteAsync(new byte[] { 1 }, token), Is.EqualTo(IOResult.Ok));
         }
     }
 
@@ -898,10 +897,10 @@ public class WebRtcChannelTests
         await using WebRtcChannel channel = new(dataChannel);
         dataChannel.Deliver(WebRtcFraming.Encode(null, new byte[] { 1, 2, 3, 4 }));
 
-        ReadResult head = await channel.ReadAsync(2, token: token);
-        ReadResult tail = await channel.ReadAsync(2, token: token);
+        using ReadResult head = await channel.ReadAsync(2, token: token);
+        using ReadResult tail = await channel.ReadAsync(2, token: token);
         dataChannel.Deliver(WebRtcFraming.Encode(null, new byte[] { 5, 6 }));
-        ReadResult next = await channel.ReadAsync(2, token: token);
+        using ReadResult next = await channel.ReadAsync(2, token: token);
 
         Assert.Multiple(() =>
         {
@@ -942,7 +941,7 @@ public class WebRtcChannelTests
 
         dataChannel.Deliver(WebRtcFraming.Encode(reset ? Message.Types.Flag.ResetStream : Message.Types.Flag.Fin, null));
         Assert.That((await channel.ReadAsync(1, token: token)).Result, Is.EqualTo(reset ? IOResult.Aborted : IOResult.Ended));
-        ReadResult body = await channel.ReadAsync(0, token: token);
+        using ReadResult body = await channel.ReadAsync(0, token: token);
         Assert.That(body.Result, Is.EqualTo(reset ? IOResult.Aborted : IOResult.Ok));
         Assert.That(body.Data.IsEmpty, Is.True);
     }
@@ -980,7 +979,7 @@ public class WebRtcChannelTests
 
         Assert.That((await reading.WaitAsync(TestTimeout, token)).Result, Is.EqualTo(IOResult.Cancelled));
         dataChannel.Deliver(WebRtcFraming.Encode(null, new byte[] { 7 }));
-        ReadResult next = await channel.ReadAsync(1, token: token);
+        using ReadResult next = await channel.ReadAsync(1, token: token);
         Assert.That(next.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(next.Data.ToArray(), Is.EqualTo(new byte[] { 7 }));
     }
@@ -1000,7 +999,7 @@ public class WebRtcChannelTests
         await WaitUntilAsync(() => Flags(dataChannel).Contains(Message.Types.Flag.FinAck), token);
         Assert.That(channel.GetAwaiter().IsCompleted, Is.False, "Received payload is still owed to the application.");
 
-        ReadResult read = await channel.ReadAsync(3, token: token);
+        using ReadResult read = await channel.ReadAsync(3, token: token);
         Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
         Assert.That((await channel.ReadAsync(1, token: token)).Result, Is.EqualTo(IOResult.Ended));
@@ -1014,13 +1013,13 @@ public class WebRtcChannelTests
         dataChannel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
         await using WebRtcChannel channel = new(dataChannel);
         dataChannel.Deliver(WebRtcFraming.Encode(null, new byte[] { 1, 2, 3 }));
-        Task<IOResult> writing = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 9 }), token).AsTask();
+        Task<IOResult> writing = channel.WriteAsync(new byte[] { 9 }, token).AsTask();
 
         dataChannel.Deliver(WebRtcFraming.Encode(Message.Types.Flag.StopSending, null));
 
         Assert.That(await writing.WaitAsync(TestTimeout, token), Is.EqualTo(IOResult.Aborted));
         Assert.That(Flags(dataChannel), Does.Not.Contain(Message.Types.Flag.ResetStream));
-        ReadResult read = await channel.ReadAsync(3, token: token);
+        using ReadResult read = await channel.ReadAsync(3, token: token);
         Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
     }
@@ -1062,12 +1061,12 @@ public class WebRtcChannelTests
         dataChannel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
         await using WebRtcChannel channel = new(dataChannel);
         using CancellationTokenSource cancelled = CancellationTokenSource.CreateLinkedTokenSource(token);
-        Task<IOResult> writing = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), cancelled.Token).AsTask();
+        Task<IOResult> writing = channel.WriteAsync(new byte[] { 1 }, cancelled.Token).AsTask();
         cancelled.Cancel();
 
         Assert.That(await writing.WaitAsync(TestTimeout, token), Is.EqualTo(IOResult.Cancelled));
         dataChannel.Drain();
-        Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 }), token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await channel.WriteAsync(new byte[] { 2 }, token), Is.EqualTo(IOResult.Ok));
         Assert.That(dataChannel.SentFrames, Has.Count.EqualTo(1));
         Assert.That(Decode(dataChannel.SentFrames[0]).Message_.ToByteArray(), Is.EqualTo(new byte[] { 2 }));
     }
@@ -1090,29 +1089,13 @@ public class WebRtcChannelTests
         byte[] payload = new byte[WebRtcFraming.MaxPayloadSize(false) + 3];
         new Random(42).NextBytes(payload);
 
-        Task<IOResult> writing = channel.WriteAsync(new ReadOnlySequence<byte>(payload), cancelled.Token).AsTask();
+        Task<IOResult> writing = channel.WriteAsync(payload, cancelled.Token).AsTask();
         Assert.That(cancelled.IsCancellationRequested, Is.True);
         Assert.That(writing.IsCompleted, Is.False, "The already-delivered prefix commits the remaining bytes.");
 
         dataChannel.Drain();
         Assert.That(await writing.WaitAsync(TestTimeout, token), Is.EqualTo(IOResult.Ok));
         Assert.That(dataChannel.SentFrames.SelectMany(frame => Decode(frame).Message_.ToByteArray()), Is.EqualTo(payload));
-    }
-
-    [Test]
-    public async Task SegmentedWrite_PreservesTheByteSequence(CancellationToken token)
-    {
-        (FakeWebRtcDataChannel from, FakeWebRtcDataChannel to) = FakeWebRtcDataChannel.CreatePair();
-        await using WebRtcChannel sender = new(from);
-        await using WebRtcChannel receiver = new(to);
-        MemorySegment<byte> first = new(new byte[] { 1, 2 });
-        MemorySegment<byte> last = first.Append(new byte[] { 3, 4, 5 });
-        ReadOnlySequence<byte> bytes = new(first, 0, last, last.Memory.Length);
-
-        Assert.That(await sender.WriteAsync(bytes, token), Is.EqualTo(IOResult.Ok));
-        ReadResult read = await receiver.ReadAsync(5, token: token);
-        Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
-        Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3, 4, 5 }));
     }
 
     [Test]
@@ -1129,11 +1112,11 @@ public class WebRtcChannelTests
         };
         byte[] firstPayload = new byte[WebRtcFraming.MaxPayloadSize(false) * 2 + 1];
         Array.Fill(firstPayload, (byte)1);
-        Task<IOResult> first = channel.WriteAsync(new ReadOnlySequence<byte>(firstPayload), token).AsTask();
+        Task<IOResult> first = channel.WriteAsync(firstPayload, token).AsTask();
         Assert.That(dataChannel.SentFrames, Has.Count.EqualTo(1));
         Assert.That(first.IsCompleted, Is.False);
 
-        Task<IOResult> second = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2, 3 }), token).AsTask();
+        Task<IOResult> second = channel.WriteAsync(new byte[] { 2, 3 }, token).AsTask();
         Task<IOResult> eof = channel.WriteEofAsync(token).AsTask();
         Assert.That(second.IsCompleted, Is.False);
         Assert.That(eof.IsCompleted, Is.False);
@@ -1174,7 +1157,7 @@ public class WebRtcChannelTests
         }
 
         byte[] payload = new byte[WebRtcFraming.MaxPayloadSize(false) + 1];
-        Task<IOResult> writing = channel.WriteAsync(new ReadOnlySequence<byte>(payload)).AsTask();
+        Task<IOResult> writing = channel.WriteAsync(payload).AsTask();
         Assert.That(writing.IsCompleted, Is.False, "The application write must be waiting for capacity.");
         Assert.That(dataChannel.SentFrames, Has.Count.EqualTo(prefixSent ? 1 : 0));
         Task<IOResult>? eof = eofQueued ? channel.WriteEofAsync().AsTask() : null;
@@ -1205,7 +1188,7 @@ public class WebRtcChannelTests
         FakeWebRtcDataChannel dataChannel = new();
         dataChannel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
         await using WebRtcChannel channel = new(dataChannel);
-        Task<IOResult> writing = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token).AsTask();
+        Task<IOResult> writing = channel.WriteAsync(new byte[] { 1 }, token).AsTask();
         Assert.That(writing.IsCompleted, Is.False);
 
         // The EOF queues behind the write and resumes only when the test runs it, which holds it
@@ -1234,13 +1217,13 @@ public class WebRtcChannelTests
         await using WebRtcChannel local = new(localDataChannel);
         await using WebRtcChannel remote = new(remoteDataChannel);
         localDataChannel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
-        Task<IOResult> first = local.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 }), token).AsTask();
+        Task<IOResult> first = local.WriteAsync(new byte[] { 1, 2 }, token).AsTask();
         Assert.That(first.IsCompleted, Is.False);
 
         // The second write is accepted and queued, and resumes only when the test runs it: it has
         // been handed the application send lock by the first but has sent nothing.
         DeferredSynchronizationContext resumption = new();
-        Task<IOResult> second = StartOn(resumption, () => local.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 3, 4 })).AsTask());
+        Task<IOResult> second = StartOn(resumption, () => local.WriteAsync(new byte[] { 3, 4 }).AsTask());
         localDataChannel.Drain();
         Assert.That(await first.WaitAsync(TestTimeout, token), Is.EqualTo(IOResult.Ok));
         await resumption.Posted.Task.WaitAsync(TestTimeout, token);
@@ -1307,7 +1290,7 @@ public class WebRtcChannelTests
         if (queuedBehindWrite)
         {
             localDataChannel.SetBufferedAmount(WebRtcChannel.MaxBufferedAmount);
-            writing = local.WriteAsync(new ReadOnlySequence<byte>(payload)).AsTask();
+            writing = local.WriteAsync(payload).AsTask();
             Assert.That(writing.IsCompleted, Is.False);
         }
         else
@@ -1323,9 +1306,9 @@ public class WebRtcChannelTests
             Assert.That(Flags(localDataChannel), Is.Empty, "Cancellation occurred before any FIN could be sent.");
 
             localDataChannel.Drain();
-            writing ??= local.WriteAsync(new ReadOnlySequence<byte>(payload), token).AsTask();
+            writing ??= local.WriteAsync(payload, token).AsTask();
             Assert.That(await writing.WaitAsync(TestTimeout, token), Is.EqualTo(IOResult.Ok));
-            ReadResult received = await remote.ReadAsync(payload.Length, token: token);
+            using ReadResult received = await remote.ReadAsync(payload.Length, token: token);
             Assert.That(received.Result, Is.EqualTo(IOResult.Ok));
             Assert.That(received.Data.ToArray(), Is.EqualTo(payload));
 
@@ -1473,7 +1456,7 @@ public class WebRtcChannelTests
             release.Wait(token);
         };
 
-        Task<IOResult> write = Task.Run(async () => await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token), token);
+        Task<IOResult> write = Task.Run(async () => await channel.WriteAsync(new byte[] { 1 }, token), token);
         try
         {
             await sending.Task.WaitAsync(TestTimeout, token);
@@ -1505,7 +1488,7 @@ public class WebRtcChannelTests
             release.Wait(token);
         };
 
-        Task<IOResult> write = Task.Run(async () => await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token), token);
+        Task<IOResult> write = Task.Run(async () => await channel.WriteAsync(new byte[] { 1 }, token), token);
         try
         {
             await sending.Task.WaitAsync(TestTimeout, token);

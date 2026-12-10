@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using BenchmarkDotNet.Attributes;
 using Nethermind.Libp2p.Core;
 
@@ -71,7 +70,7 @@ public class YamuxStreamBenchmarks
         Task received = ReceiveAsync(_listenerApp, TransferBytes);
         for (int sent = 0; sent < TransferBytes; sent += WriteSize)
         {
-            await _dialerApp.WriteAsync(new ReadOnlySequence<byte>(_payload)).OrThrow();
+            await _dialerApp.WriteAsync(_payload).OrThrow();
         }
         await received;
     }

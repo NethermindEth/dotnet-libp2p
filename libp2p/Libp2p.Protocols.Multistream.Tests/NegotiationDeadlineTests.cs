@@ -25,7 +25,7 @@ public class NegotiationDeadlineTests
         try
         {
             await remote.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2));
-            await remote.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(new byte[] { 128 }));
+            await remote.WriteAsync(new byte[] { 128 });
             clock.Advance(expected - TimeSpan.FromMilliseconds(1));
             Assert.That(negotiation.IsCompleted, Is.False);
             Assert.That(channel.GetAwaiter().IsCompleted, Is.False);
@@ -50,7 +50,7 @@ public class NegotiationDeadlineTests
         {
             Assert.That(await remote.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2)), Is.EqualTo(protocol.Id));
             // A fragmented varint reaches an actual blocked negotiation read.
-            await remote.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(new byte[] { 128 }));
+            await remote.WriteAsync(new byte[] { 128 });
             clock.Fire();
             await negotiation.WaitAsync(TimeSpan.FromSeconds(2));
             Assert.That(channel.GetAwaiter().IsCompleted, Is.True);

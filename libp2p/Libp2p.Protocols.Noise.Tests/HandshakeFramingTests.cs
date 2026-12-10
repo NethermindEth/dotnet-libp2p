@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using Google.Protobuf;
@@ -170,7 +169,7 @@ public class HandshakeFramingTests
             BinaryPrimitives.WriteUInt16BigEndian(frame, checked((ushort)length));
             // Keep the connection open, even for truncated bodies. Rejection must
             // follow the prefix rather than waiting for the declared body or EOF.
-            Task<IOResult> write = peer.Wire.WriteAsync(new ReadOnlySequence<byte>(frame), deadline.Token).AsTask();
+            Task<IOResult> write = peer.Wire.WriteAsync(frame, deadline.Token).AsTask();
             Assert.ThrowsAsync<Libp2pException>(async () => await peer.Subject.WaitAsync(deadline.Token));
             await write.WaitAsync(deadline.Token);
             Assert.That((await peer.Up.Reverse.ReadAsync(1, token: deadline.Token)).Result, Is.EqualTo(IOResult.Aborted));
@@ -239,7 +238,7 @@ public class HandshakeFramingTests
         TaskCompletionSource shutdown = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<ReadResult> read = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IChannel up = Substitute.For<IChannel>();
-        up.ReadOwnedAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        up.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>()).Returns(_ =>
         {
             reading.TrySetResult();
             return new ValueTask<ReadResult>(read.Task);
@@ -253,7 +252,7 @@ public class HandshakeFramingTests
             await peer.AuthenticateAsync(deadline.Token);
             await reading.Task.WaitAsync(deadline.Token);
             if (malformedRecord)
-                await peer.Wire.WriteAsync(new ReadOnlySequence<byte>(new byte[2]), deadline.Token);
+                await peer.Wire.WriteAsync(new byte[2], deadline.Token);
             else
                 await peer.Wire.WriteEofAsync(deadline.Token);
 
@@ -285,9 +284,9 @@ public class HandshakeFramingTests
         TaskCompletionSource<ReadResult> read = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<IOResult> write = new(TaskCreationOptions.RunContinuationsAsynchronously);
         IChannel up = Substitute.For<IChannel>();
-        up.ReadOwnedAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
+        up.ReadAsync(Arg.Any<int>(), Arg.Any<ReadBlockingMode>(), Arg.Any<CancellationToken>())
             .Returns(_ => new ValueTask<ReadResult>(read.Task));
-        up.WriteAsync(Arg.Any<ReadOnlySequence<byte>>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        up.WriteAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>()).Returns(_ =>
         {
             writing.TrySetResult();
             return new ValueTask<IOResult>(write.Task);
@@ -404,12 +403,12 @@ public class HandshakeFramingTests
             return frame[..(result.BytesWritten + 2)];
         }
 
-        public async Task<(ReadOnlySequence<byte> Prefix, ReadOnlySequence<byte> Body)> ReceiveAsync(CancellationToken token)
+        public async Task<(ReadOnlyMemory<byte> Prefix, ReadOnlyMemory<byte> Body)> ReceiveAsync(CancellationToken token)
         {
-            ReadOnlySequence<byte> prefix = await Wire.ReadAsync(2, token: token).OrThrow();
+            ReadOnlyMemory<byte> prefix = await Wire.ReadAsync(2, token: token).OrThrow();
             int length = BinaryPrimitives.ReadUInt16BigEndian(prefix.ToArray());
             byte[] buffer = new byte[Protocol.MaxMessageLength];
-            ReadOnlySequence<byte> body = await Wire.ReadAsync(length, token: token).OrThrow();
+            ReadOnlyMemory<byte> body = await Wire.ReadAsync(length, token: token).OrThrow();
             var result = _handshake.ReadMessage(body.ToArray(), buffer);
             _transport = result.Transport;
             return (prefix, body);
@@ -430,7 +429,7 @@ public class HandshakeFramingTests
             for (int offset = 0; offset < bytes.Length;)
             {
                 int count = fragmented ? Math.Min(offset < 2 ? 1 : 997, bytes.Length - offset) : bytes.Length;
-                await Wire.WriteAsync(new ReadOnlySequence<byte>(bytes, offset, count), token).OrThrow();
+                await Wire.WriteAsync(bytes.AsMemory(offset, count), token).OrThrow();
                 offset += count;
             }
         }
