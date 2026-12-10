@@ -23,7 +23,15 @@ public class PubsubPeerDiscoveryLifecycleTests
     public async Task DisposeAsync_stops_broadcasting_and_releases_topics_without_caller_cancellation()
     {
         PeerStore peerStore = new();
-        await using PubsubRouter router = new(peerStore);
+        int broadcasts = 0;
+        await using PubsubRouter router = new(peerStore, new PubsubSettings
+        {
+            GetMessageId = message =>
+            {
+                Interlocked.Increment(ref broadcasts);
+                return PubsubSettings.ConcatFromAndSeqno(message);
+            },
+        });
         ILocalPeer peer = Substitute.For<ILocalPeer>();
         peer.Identity.Returns(TestPeers.Identity(0));
         peer.ListenAddresses.Returns(new ObservableCollection<Multiaddress> { TestPeers.Multiaddr(0) });
@@ -35,15 +43,15 @@ public class PubsubPeerDiscoveryLifecycleTests
 
         ITopic topic = router.GetTopic(settings.Topics[0], subscribe: false);
         Assert.That(topic.IsSubscribed, Is.True);
+        Assert.That(Volatile.Read(ref broadcasts), Is.GreaterThan(0));
 
         await discovery.DisposeAsync().AsTask().WaitAsync(Timeout);
         await discovery.DisposeAsync().AsTask().WaitAsync(Timeout);
 
         Assert.That(topic.IsSubscribed, Is.False);
 
-        // The broadcast loop reads ListenAddresses on every tick; once disposed it must not tick again.
-        peer.ClearReceivedCalls();
+        int broadcastsAtDisposal = Volatile.Read(ref broadcasts);
         await Task.Delay(settings.Interval * 5);
-        _ = peer.DidNotReceive().ListenAddresses;
+        Assert.That(Volatile.Read(ref broadcasts), Is.EqualTo(broadcastsAtDisposal));
     }
 }
