@@ -57,12 +57,25 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
 
     public override string ToString()
     {
-        return $"peer({Identity.PeerId}): addresses {string.Join(",", ListenAddresses.ToArray().Select(la => la.ToString()))} sessions {string.Join("|", Sessions.ToArray().Select(x => $"{x?.State?.RemotePeerId}"))}";
+        return $"peer({Identity.PeerId}): addresses {string.Join(",", ListenAddressesSnapshot.Select(la => la.ToString()))} sessions {string.Join("|", Sessions.ToArray().Select(x => $"{x?.State?.RemotePeerId}"))}";
     }
 
     public Identity Identity { get; } = identity;
 
     public ObservableCollection<Multiaddress> ListenAddresses { get; } = [];
+
+    /// <inheritdoc />
+    /// <remarks>Copied under the same lock that <see cref="ListenerReady"/> publishes under.</remarks>
+    public IReadOnlyList<Multiaddress> ListenAddressesSnapshot
+    {
+        get
+        {
+            lock (Sessions)
+            {
+                return Array.AsReadOnly(ListenAddresses.ToArray());
+            }
+        }
+    }
 
 
     protected virtual Task ConnectedTo(ISession peer, bool isDialer) => Task.CompletedTask;

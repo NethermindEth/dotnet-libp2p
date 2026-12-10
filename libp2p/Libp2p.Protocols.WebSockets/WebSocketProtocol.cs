@@ -253,7 +253,7 @@ public sealed class WebSocketProtocol(
     {
         for (int attempt = 0; attempt < 20; attempt++)
         {
-            Multiaddress[] probes = ProbeAddresses(peer.ListenAddresses.ToArray());
+            Multiaddress[] probes = ProbeAddresses(peer.ListenAddressesSnapshot);
             if (probes.Length > 0)
             {
                 return probes;
