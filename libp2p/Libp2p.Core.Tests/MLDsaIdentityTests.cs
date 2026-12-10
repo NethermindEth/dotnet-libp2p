@@ -5,6 +5,9 @@ using Google.Protobuf;
 using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Core.Exceptions;
 using NUnit.Framework;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Pkcs;
+using Org.BouncyCastle.X509;
 
 namespace Nethermind.Libp2p.Core.Tests;
 
@@ -171,5 +174,32 @@ public class MLDsaIdentityTests
             Assert.That(() => new Identity(pkcs8, KeyType.Pkix), Throws.Exception);
             Assert.That(() => new Identity(spki, KeyType.Pkcs8), Throws.Exception);
         });
+    }
+
+    private static IEnumerable<MLDsaParameters> HashMLDsaParameterSets() =>
+    [
+        MLDsaParameters.ml_dsa_44_with_sha512,
+        MLDsaParameters.ml_dsa_65_with_sha512,
+        MLDsaParameters.ml_dsa_87_with_sha512,
+    ];
+
+    // HashML-DSA has its own OIDs and BouncyCastle reads them into the same key classes,
+    // so a canonical HashML-DSA container is well formed but is not a key of this profile.
+    [TestCaseSource(nameof(HashMLDsaParameterSets))]
+    public void Test_Decode_RejectsHashMLDsaPublicKey(MLDsaParameters parameters)
+    {
+        MLDsaPrivateKeyParameters key = MLDsaPrivateKeyParameters.FromSeed(parameters, new byte[32]);
+        byte[] spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(key.GetPublicKey()).GetDerEncoded();
+
+        Assert.Throws<Libp2pException>(() => PublicKeyDecoder.Decode(Encode(KeyType.Pkix, spki)));
+    }
+
+    [TestCaseSource(nameof(HashMLDsaParameterSets))]
+    public void Test_PrivateKey_RejectsHashMLDsa(MLDsaParameters parameters)
+    {
+        MLDsaPrivateKeyParameters key = MLDsaPrivateKeyParameters.FromSeed(parameters, new byte[32]);
+        byte[] pkcs8 = PrivateKeyInfoFactory.CreatePrivateKeyInfo(key).GetDerEncoded();
+
+        Assert.That(() => new Identity(pkcs8, KeyType.Pkcs8), Throws.ArgumentException);
     }
 }

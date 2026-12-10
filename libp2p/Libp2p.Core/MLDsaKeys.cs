@@ -94,6 +94,7 @@ internal static class MLDsaKeys
         {
             throw new ArgumentException("The PKIX key type only accepts ML-DSA public keys.");
         }
+        RequirePureMLDsa(publicKey.Parameters);
         if (!Encode(publicKey).AsSpan().SequenceEqual(bytes))
         {
             throw new ArgumentException("Not the canonical encoding of an ML-DSA public key.");
@@ -123,6 +124,7 @@ internal static class MLDsaKeys
             {
                 throw new ArgumentException("The PKCS8 key type only accepts ML-DSA private keys.");
             }
+            RequirePureMLDsa(privateKey.Parameters);
             canonical = Encode(privateKey);
             if (!canonical.AsSpan().SequenceEqual(bytes))
             {
@@ -143,6 +145,12 @@ internal static class MLDsaKeys
     private static byte[] Encode(MLDsaPrivateKeyParameters privateKey) =>
         PrivateKeyInfoFactory.CreatePrivateKeyInfo(privateKey).GetDerEncoded();
 
+    /// <summary>
+    /// BouncyCastle reads the HashML-DSA object identifiers into the same key classes.
+    /// Those are other algorithms, and this profile is pure ML-DSA only.
+    /// </summary>
+    private static void RequirePureMLDsa(MLDsaParameters parameters) => SignatureLength(parameters);
+
     private static int SignatureLength(MLDsaParameters parameters)
     {
         foreach ((MLDsaParameters candidate, int length) in ParameterSets)
@@ -152,6 +160,6 @@ internal static class MLDsaKeys
                 return length;
             }
         }
-        throw new ArgumentException($"Unknown ML-DSA parameter set {parameters.Name}.");
+        throw new ArgumentException($"Unsupported ML-DSA parameter set {parameters.Name}: only pure ML-DSA-44, 65 and 87 are accepted.");
     }
 }
