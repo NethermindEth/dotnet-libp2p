@@ -156,7 +156,7 @@ public class AutoTlsReachabilityTests
         Assert.That(harness.Manager.Current, Is.Null, "an expired certificate was served");
     }
 
-/// <summary>
+    /// <summary>
     /// A node that obtained a certificate before, then restarts with nothing for the broker to dial,
     /// still has a valid certificate on disk. Requiring an address before reading the store would
     /// leave it serving nothing, which is the opposite of what it has.
