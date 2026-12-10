@@ -102,15 +102,15 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         {
             try
             {
-                if (_identity is null || _addresses is null)
+                if (_identity is null)
                 {
-                    // Wait for Configure() to be called.
+                    // Wait for Configure() to name the peer. Only the identity is needed to read the
+                    // store, so a node with nothing for the broker to dial still serves what it has.
                     await Task.Delay(TimeSpan.FromSeconds(1), ct);
                     continue;
                 }
 
                 Identity identity = _identity;
-                IReadOnlyList<Multiaddress> addresses = _addresses;
                 string peerId = PeerIdEncoding.ToBase36CidString(identity.PeerId);
 
                 if (!cacheRead)
@@ -137,6 +137,14 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                         _logger?.LogInformation(
                             "Cached AutoTLS certificate is inside its renewal window; serving it while renewing");
                     }
+                }
+
+                if (_addresses is not { Count: > 0 } addresses)
+                {
+                    // Nothing for the broker to dial. Whatever the store held is already published;
+                    // only issuance waits, in case an address turns up later.
+                    await Task.Delay(_options.RetryDelay, ct);
+                    continue;
                 }
 
                 if (_reachability is not null && !await _reachability.IsReachableAsync(addresses, ct))

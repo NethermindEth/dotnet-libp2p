@@ -156,6 +156,45 @@ public class AutoTlsReachabilityTests
         Assert.That(harness.Manager.Current, Is.Null, "an expired certificate was served");
     }
 
+/// <summary>
+    /// A node that obtained a certificate before, then restarts with nothing for the broker to dial,
+    /// still has a valid certificate on disk. Requiring an address before reading the store would
+    /// leave it serving nothing, which is the opposite of what it has.
+    /// </summary>
+    [Test]
+    public async Task ACachedCertificateIsServedWithNoAddressToProbe()
+    {
+        await using Harness harness = new(gate: null);
+
+        Identity identity = TestPeers.Identity(11);
+        using X509Certificate2 cached = Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(60));
+        harness.Save(identity, cached);
+
+        // What a WSS-only node offers once its secure endpoint is ruled out as its own probe.
+        harness.Manager.Configure(identity, []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        X509Certificate2 served = await harness.Manager.WaitForCertificateAsync(
+            new CancellationTokenSource(Timeout).Token);
+
+        Assert.That(served.Thumbprint, Is.EqualTo(cached.Thumbprint));
+        Assert.That(harness.Acme.Attempts, Is.Zero, "issuance was attempted with nothing to dial");
+    }
+
+    /// <summary>And with no certificate to fall back on, nothing is asked for either.</summary>
+    [Test]
+    public async Task NoAddressAndNoCacheAsksForNothing()
+    {
+        await using Harness harness = new(gate: null);
+
+        harness.Manager.Configure(TestPeers.Identity(12), []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await Task.Delay(500);
+
+        Assert.That(harness.Manager.Current, Is.Null);
+        Assert.That(harness.Acme.Attempts, Is.Zero);
+    }
+
     private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
     {
         public TaskCompletionSource Consulted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

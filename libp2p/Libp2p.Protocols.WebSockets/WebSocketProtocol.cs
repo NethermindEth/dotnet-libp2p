@@ -212,9 +212,11 @@ public sealed class WebSocketProtocol(
                 + "serving. Listen on a public TCP or QUIC address as well, or name one in "
                 + "AutoTlsOptions.AnnouncedAddresses.",
                 endpoint);
-            return;
         }
 
+        // Configured even with nothing to probe, because the identity is what lets the provider read
+        // its store: a node that obtained a certificate before and restarts with no address to offer
+        // should still serve the one it holds, rather than nothing.
         certificateProvider!.Configure(identity, probeAddresses);
         onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
 
