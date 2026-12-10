@@ -6,6 +6,7 @@ using Libp2p.Protocols.KadDht.Kademlia;
 using Microsoft.Extensions.Logging;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2P.Protocols.KadDht.Dto;
 
@@ -47,22 +48,41 @@ public class LibP2pKademliaMessageSender : IDhtMessageSender
         _onPingResponse = onPingResponse;
     }
 
+    /// <summary>
+    /// Checks whether <paramref name="receiver"/> answers a ping.
+    /// </summary>
+    /// <remarks>
+    /// One deadline covers the dial and the ping, plus a bounded allowance for waiting out a ping
+    /// another caller holds, since the protocol keeps one outbound ping stream per peer. Each call
+    /// dials its own address list and makes its own round trip: sharing an answer between callers
+    /// means the joiner is told about a dial it did not make and a session it does not hold.
+    /// </remarks>
     public async Task<bool> Ping(DhtNode receiver, CancellationToken token = default)
     {
-        _logger?.LogDebug("Checking liveness of {NodeId}", receiver.PeerId);
-
         // A misconfigured stack is a setup error, not a dead peer, so it is thrown rather than reported as false.
         LivenessProbe.EnsureSupported(_localPeer);
+        token.ThrowIfCancellationRequested();
+
+        _logger?.LogDebug("Checking liveness of {NodeId}", receiver.PeerId);
+
+        using CancellationTokenSource operation = CancellationTokenSource.CreateLinkedTokenSource(token);
+        // The dial and the ping share the caller's own budget, so a check that meets no contention
+        // costs exactly what it did before. Waiting behind another ping earns that time back, and
+        // only that. An infinite timeout means no deadline at all.
+        if (_operationTimeout != Timeout.InfiniteTimeSpan)
+        {
+            operation.CancelAfter(_operationTimeout);
+        }
+
+        Action<TimeSpan> giveBackWaiting = LivenessProbe.DeadlineExtender(operation, _operationTimeout);
 
         try
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeoutCts.CancelAfter(_operationTimeout);
-
             // Kad-DHT PING is deprecated and must not be sent; probe with the ping protocol instead.
             // A successful dial alone can return a cached session without touching the wire.
-            var session = await DialNodeAsync(receiver, timeoutCts.Token);
-            await LivenessProbe.ProbeAsync(session, _operationTimeout, token, timeoutCts.Token);
+            ISession session = await DialNodeAsync(receiver, operation.Token).ConfigureAwait(false);
+            await LivenessProbe.ProbeWaitingForStreamAsync(
+                session, _operationTimeout, token, operation.Token, giveBackWaiting).ConfigureAwait(false);
 
             _logger?.LogTrace("Connection to {NodeId} is alive", receiver.PeerId);
             // Bootstrap relies on the transport to re-admit responding bootnodes.
