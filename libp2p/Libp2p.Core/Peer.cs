@@ -239,6 +239,26 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
         }
     }
 
+    /// <summary>
+    /// Completes a listener's startup without publishing an address for it.
+    /// </summary>
+    /// <remarks>
+    /// Startup allows a listener five seconds and cancels it after that, so a listener that is bound
+    /// but not yet usable reports the bind here and publishes later. Nothing reaches
+    /// <see cref="ListenAddresses"/>, so Identify cannot advertise an endpoint that would refuse
+    /// every dial.
+    /// </remarks>
+    public void ListenerBound(object sender, Multiaddress addr)
+    {
+        lock (Sessions)
+        {
+            if (_disposal is not null || !_listeners.TryGetValue(sender, out ListenerRegistration? listener) ||
+                listener.Stopping || listener.Cancellation.IsCancellationRequested) return;
+
+            listener.Ready.TrySetResult(addr);
+        }
+    }
+
     /// <summary>Publishes a listener's address, or revises the one it already published.</summary>
     /// <remarks>
     /// A transport may learn a better name for itself after it is bound -- a secure WebSocket

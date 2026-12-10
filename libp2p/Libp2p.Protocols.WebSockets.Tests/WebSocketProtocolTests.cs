@@ -52,12 +52,12 @@ public class WebSocketProtocolTests
 
     /// <summary>
     /// Startup waits five seconds for a listener and cancels it on timeout, while an AutoTLS
-    /// issuance takes an ACME round trip and a DNS propagation delay. A secure listener must
-    /// therefore announce the endpoint it bound to and revise it later, never hold startup on the
-    /// certificate -- otherwise the listener is torn down before it can serve anything.
+    /// issuance takes an ACME round trip and a DNS propagation delay. So the bind has to complete
+    /// startup on its own -- and without publishing an address, because a secure listener holding no
+    /// certificate refuses every handshake and Identify would advertise it to peers regardless.
     /// </summary>
     [Test]
-    public async Task ASecureListenerIsAnnouncedWithoutWaitingForItsCertificate()
+    public async Task ASecureListenerWithNoCertificateBindsWithoutPublishing()
     {
         NeverIssuingProvider provider = new();
         await using ServiceProvider services = new ServiceCollection()
@@ -68,15 +68,39 @@ public class WebSocketProtocolTests
         IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
         await using ILocalPeer listener = peerFactory.Create();
 
+        // Returns on the bind, not on the certificate: the old order timed out here at five seconds
+        // and cancelled the listener.
         await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
             .WaitAsync(TimeSpan.FromSeconds(30));
 
-        Assert.That(listener.ListenAddresses, Has.Count.EqualTo(1), "the listener was cancelled at startup");
-        Multiaddress announced = listener.ListenAddresses.Single();
-        Assert.That(announced.Has<WebSocketSecure>(), Is.True);
-        Assert.That(announced.Get<TCP>().ToString(), Is.Not.EqualTo("0"));
-        Assert.That(provider.WaitCount, Is.Zero,
-            "loopback is not a name the forge serves, so no certificate should have been awaited");
+        Assert.That(listener.ListenAddresses, Is.Empty,
+            "an endpoint that cannot complete a handshake was advertised");
+        await WaitUntil(() => provider.WaitCount > 0);
+        Assert.That(provider.WaitCount, Is.EqualTo(1), "the listener is not waiting for a certificate");
+    }
+
+    /// <summary>
+    /// With a certificate in hand the listener serves from the moment it binds, so it publishes
+    /// straight away rather than making peers wait for something already true.
+    /// </summary>
+    [Test]
+    public async Task ASecureListenerWithACertificatePublishesOnBinding()
+    {
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider, ImmediateProvider>()
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+
+        IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer listener = peerFactory.Create();
+
+        await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That(listener.ListenAddresses, Has.Count.EqualTo(1));
+        Multiaddress published = listener.ListenAddresses.Single();
+        Assert.That(published.Has<WebSocketSecure>(), Is.True);
+        Assert.That(published.Get<TCP>().ToString(), Is.Not.EqualTo("0"));
     }
 
     /// <summary>

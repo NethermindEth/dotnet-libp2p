@@ -108,9 +108,18 @@ public sealed class WebSocketProtocol(
         await app.StartAsync(token);
         listenAddr = ReplaceEphemeralPort(listenAddr, app);
 
-        // Announced as soon as it is bound. Startup waits only five seconds for this, and a timed
-        // out listener is cancelled, so nothing that waits on a certificate may come first.
-        context.ListenerReady(listenAddr);
+        // Startup waits only five seconds for a listener and cancels it after that, so the bind is
+        // reported now either way. A secure listener with no certificate yet is bound but refuses
+        // every handshake, so it reports the bind alone and publishes its address once it can serve;
+        // anything else is usable as soon as it is bound.
+        if (secure && certificateProvider?.Current is null)
+        {
+            context.ListenerBound(listenAddr);
+        }
+        else
+        {
+            context.ListenerReady(listenAddr);
+        }
 
         _logger?.LogDebug("Ready to handle WebSocket connections at {Address}", listenAddr);
 
@@ -118,7 +127,7 @@ public sealed class WebSocketProtocol(
         {
             if (secure)
             {
-                await AnnounceForgeAddressAsync(context, listenAddr, cert => issuedCertificate = cert, token);
+                await AnnounceSecureAddressAsync(context, listenAddr, cert => issuedCertificate = cert, token);
             }
 
             await Task.Delay(Timeout.InfiniteTimeSpan, token);
@@ -157,8 +166,8 @@ public sealed class WebSocketProtocol(
     }
 
     /// <summary>
-    /// Drives the certificate lifecycle from this listener being bound, then revises the announced
-    /// address to the forge name once a certificate exists.
+    /// Drives the certificate lifecycle from this listener being bound, then publishes the address
+    /// it serves once a certificate exists.
     /// </summary>
     /// <remarks>
     /// The provider is configured here rather than by the caller because only the listener knows the
@@ -171,7 +180,7 @@ public sealed class WebSocketProtocol(
     /// cancelling it.
     /// </para>
     /// </remarks>
-    private async Task AnnounceForgeAddressAsync(
+    private async Task AnnounceSecureAddressAsync(
         ITransportContext context,
         Multiaddress listenAddr,
         Action<X509Certificate2> onIssued,
@@ -187,41 +196,39 @@ public sealed class WebSocketProtocol(
         Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(endpoint, identity.PeerId, options.ForgeDomain);
         if (named is null)
         {
-            // Not an address the forge names, so there is nothing to revise it to. A dialer can
-            // still reach it with a certificate of its own trust -- but it has to be told the
-            // endpoint that serves, which behind a mapping is not the one bound to.
+            // Not an address the forge names, so the endpoint is published as it stands -- but still
+            // only once a certificate exists, since until then it refuses every dial. A dialer can
+            // reach it with a certificate of its own trust.
             _logger?.LogDebug(
-                "WebSocket endpoint {Endpoint} is not an address the forge names; announcing it as it stands",
+                "WebSocket endpoint {Endpoint} is not an address the forge names; publishing it as it stands",
                 endpoint);
-            if (!ReferenceEquals(endpoint, listenAddr))
+        }
+        else
+        {
+            IReadOnlyList<Multiaddress> probeAddresses =
+                await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
+
+            if (probeAddresses.Count is 0)
             {
-                context.ListenerReady(endpoint);
+                _logger?.LogWarning(
+                    "Not requesting an AutoTLS certificate for {Endpoint}: the broker dials this peer "
+                    + "before it issues, and this peer offers no address it could dial that is already "
+                    + "serving. Listen on a public TCP or QUIC address as well, or name one in "
+                    + "AutoTlsOptions.AnnouncedAddresses.",
+                    endpoint);
             }
 
-            return;
+            // Configured even with nothing to probe, because the identity is what lets the provider
+            // read its store: a node that obtained a certificate before and restarts with no address
+            // to offer should still serve the one it holds, rather than nothing.
+            certificateProvider!.Configure(identity, probeAddresses);
         }
 
-        IReadOnlyList<Multiaddress> probeAddresses =
-            await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
+        onIssued(certificateProvider!.Current ?? await certificateProvider.WaitForCertificateAsync(token));
 
-        if (probeAddresses.Count is 0)
-        {
-            _logger?.LogWarning(
-                "Not requesting an AutoTLS certificate for {Endpoint}: the broker dials this peer "
-                + "before it issues, and this peer offers no address it could dial that is already "
-                + "serving. Listen on a public TCP or QUIC address as well, or name one in "
-                + "AutoTlsOptions.AnnouncedAddresses.",
-                endpoint);
-        }
-
-        // Configured even with nothing to probe, because the identity is what lets the provider read
-        // its store: a node that obtained a certificate before and restarts with no address to offer
-        // should still serve the one it holds, rather than nothing.
-        certificateProvider!.Configure(identity, probeAddresses);
-        onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
-
-        _logger?.LogDebug("Announcing WebSocket listener {Endpoint} as {Announced}", listenAddr, named);
-        context.ListenerReady(named);
+        Multiaddress serves = named ?? endpoint;
+        _logger?.LogDebug("Publishing WebSocket listener {Endpoint} as {Announced}", listenAddr, serves);
+        context.ListenerReady(serves);
     }
 
     /// <summary>The configured secure WebSocket endpoint this listener serves, if there is one.</summary>

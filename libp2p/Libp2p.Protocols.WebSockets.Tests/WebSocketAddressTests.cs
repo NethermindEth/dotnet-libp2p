@@ -228,7 +228,7 @@ public class WebSocketAddressTests
     /// merely found among the node's own addresses.
     /// </summary>
     [TestCase("/ip4/127.0.0.1/tcp/4001", TestName = "loopback")]
-    [TestCase("/dns4/example.com/tcp/4001", TestName = "an unvouched hostname")]
+    [TestCase("/dns4/example.com/tcp/4001", TestName = "a hostname nobody vouched for")]
     public void NothingReachableEitherWayYieldsNoProbe(string announced)
     {
         Assert.That(
