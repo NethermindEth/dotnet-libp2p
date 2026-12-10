@@ -47,14 +47,15 @@ await localPeer.StartListenAsync([
 ]);
 ```
 
-The WSS listener announces the address it bound to straight away, then replaces it
-with the forge name once a certificate exists, so `ListenAddresses` ends up
-reporting `/dns4/<encoded-ip>.<base36-peer-id>.libp2p.direct/tcp/443/wss`. The port
-and the endpoint are unchanged, since the hostname resolves to that same address.
+`ListenAddresses` reports `/dns4/<encoded-ip>.<base36-peer-id>.libp2p.direct/tcp/443/wss`
+once a certificate exists. The port and the endpoint are unchanged, since the
+hostname resolves to that same address.
 
-Startup is never held on issuance: a peer begins listening on the bound address
-immediately, which matters because a listener that does not report ready within
-five seconds is cancelled.
+Startup is never held on issuance: the listener completes startup on its bind,
+which matters because one that does not report ready within five seconds is
+cancelled. Until a certificate exists it publishes no address at all, since a
+secure listener without one refuses every handshake and an advertised address
+would only collect failed dials.
 
 Set `AnnouncedAddresses` for a node behind a port mapping. Its secure WebSocket
 entry is the endpoint that gets named and announced, external port included, and
@@ -106,7 +107,11 @@ wants. A certificate already held keeps being served even if reachability is los
   to, because the forge serves no record for it.
 - **A cached certificate is served even when it is due for renewal**, so a
   restart inside the renewal window does not leave a listener without one
-  while the renewal waits.
+  while the renewal waits. The same holds when there is nothing for the broker
+  to dial: the store is read from the peer identity alone, and only issuance
+  needs an address.
+- **A `/wss` address appears in `ListenAddresses` only once the listener can
+  serve it.** Before that the listener is bound but unadvertised.
 
 ## References
 
