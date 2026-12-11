@@ -8,6 +8,7 @@ using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.AutoTls;
+using System.Diagnostics;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Libp2p.Protocols.WebSockets.Tests;
@@ -289,6 +290,41 @@ public class WebSocketProtocolTests
             "nothing was advertised for the endpoint");
     }
 
+    /// <summary>
+    /// A public endpoint with only WSS announced has nothing the broker can dial, so probe discovery
+    /// polls for its full ten seconds and finds nothing. A certificate already held must not sit
+    /// behind that wait: the identity is all the provider needs to find it.
+    /// </summary>
+    [Test]
+    public async Task ACachedCertificateIsNotHeldBehindProbeDiscovery()
+    {
+        CacheOnConfigureProvider provider = new();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider>(provider)
+            .Configure<AutoTlsOptions>(options =>
+                options.AnnouncedAddresses = [Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss")])
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+
+        IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer listener = peerFactory.Create();
+
+        Stopwatch published = Stopwatch.StartNew();
+        await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
+            .WaitAsync(TimeSpan.FromSeconds(30));
+        await WaitUntil(() => listener.ListenAddresses.Count > 0, attempts: 200);
+        published.Stop();
+
+        Assert.That(listener.ListenAddresses, Is.Not.Empty, "nothing was ever published");
+
+        // Ten seconds is the probe poll. Anything near it means the certificate waited on it.
+        Assert.That(published.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)),
+            "the cached certificate was held behind probe discovery");
+
+        // The first thing the provider was told was its identity, with no probe attached.
+        Assert.That(provider.FirstProbes, Is.Empty);
+    }
+
     /// <summary>A provider that finds its certificate only once it knows which peer it is for.</summary>
     private sealed class CacheOnConfigureProvider : ITlsCertificateProvider
     {
@@ -298,6 +334,8 @@ public class WebSocketProtocolTests
 
         public Identity? ConfiguredIdentity { get; private set; }
         public IReadOnlyList<Multiaddress>? Probes { get; private set; }
+        /// <summary>The probes attached to the first Configure call, to show ordering.</summary>
+        public IReadOnlyList<Multiaddress>? FirstProbes { get; private set; }
         public X509Certificate2? Current => _current;
         public event Action<X509Certificate2>? CertificateChanged;
 
@@ -306,6 +344,7 @@ public class WebSocketProtocolTests
         public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses)
         {
             ConfiguredIdentity = identity;
+            FirstProbes ??= announcedAddresses;
             Probes = announcedAddresses;
             // What the real manager does once it can name its store: publish what it already had.
             _current = ImmediateProvider.SelfSignedFor();

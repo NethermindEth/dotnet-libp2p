@@ -195,7 +195,6 @@ public sealed class WebSocketProtocol(
             : listenAddr;
 
         Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(endpoint, identity.PeerId, options.ForgeDomain);
-        IReadOnlyList<Multiaddress> probeAddresses = [];
         if (named is null)
         {
             // Not an address the forge names -- a hostname the operator configured, or loopback -- so
@@ -205,32 +204,58 @@ public sealed class WebSocketProtocol(
                 "WebSocket endpoint {Endpoint} is not an address the forge names; publishing it as it stands",
                 endpoint);
         }
-        else
-        {
-            probeAddresses = await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
 
-            if (probeAddresses.Count is 0)
-            {
-                _logger?.LogWarning(
-                    "Not requesting an AutoTLS certificate for {Endpoint}: the broker dials this peer "
-                    + "before it issues, and this peer offers no address it could dial that is already "
-                    + "serving. Listen on a public TCP or QUIC address as well, or name one in "
-                    + "AutoTlsOptions.AnnouncedAddresses.",
-                    endpoint);
-            }
+        // Named first, and before anything that waits: the identity is what lets the provider find a
+        // certificate it already holds, and that one should be served now rather than after a probe
+        // search only issuance and renewal need. An empty list leaves another listener's probes be.
+        certificateProvider!.Configure(identity, []);
+
+        // So probe discovery, which polls, runs alongside the wait for a certificate instead of in
+        // front of it. A cached certificate is published as soon as it loads; a node with none waits
+        // for issuance, which this is what enables.
+        Task probing = named is null ? Task.CompletedTask : SupplyProbeAddressesAsync(context, options, identity, endpoint, token);
+
+        try
+        {
+            onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
+
+            Multiaddress serves = named ?? endpoint;
+            _logger?.LogDebug("Publishing WebSocket listener {Endpoint} as {Announced}", listenAddr, serves);
+            context.ListenerReady(serves);
+        }
+        finally
+        {
+            await probing;
+        }
+    }
+
+    /// <summary>Finds what the broker can dial and hands it to the provider, for issuance and renewal.</summary>
+    /// <remarks>
+    /// Separate from publishing because it polls: sibling listeners bind concurrently, so there is a
+    /// wait for one to appear, and a certificate already held must not sit behind it.
+    /// </remarks>
+    private async Task SupplyProbeAddressesAsync(
+        ITransportContext context,
+        AutoTlsOptions options,
+        Identity identity,
+        Multiaddress endpoint,
+        CancellationToken token)
+    {
+        IReadOnlyList<Multiaddress> probeAddresses =
+            await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
+
+        if (probeAddresses.Count is 0)
+        {
+            _logger?.LogWarning(
+                "Not requesting an AutoTLS certificate for {Endpoint}: the broker dials this peer "
+                + "before it issues, and this peer offers no address it could dial that is already "
+                + "serving. Listen on a public TCP or QUIC address as well, or name one in "
+                + "AutoTlsOptions.AnnouncedAddresses.",
+                endpoint);
+            return;
         }
 
-        // Configured on every path, with or without probes, because the identity is what lets the
-        // provider name its store: a node that obtained a certificate before and restarts should
-        // serve the one it holds rather than wait for an issuance it is not going to ask for. An
-        // empty list leaves whatever another listener supplied in place.
         certificateProvider!.Configure(identity, probeAddresses);
-
-        onIssued(certificateProvider!.Current ?? await certificateProvider.WaitForCertificateAsync(token));
-
-        Multiaddress serves = named ?? endpoint;
-        _logger?.LogDebug("Publishing WebSocket listener {Endpoint} as {Announced}", listenAddr, serves);
-        context.ListenerReady(serves);
     }
 
     /// <summary>The address carrying this peer's id, as every bound listen address carries it.</summary>
