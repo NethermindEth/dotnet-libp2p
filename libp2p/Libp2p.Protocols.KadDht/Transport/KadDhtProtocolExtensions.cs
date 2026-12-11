@@ -213,8 +213,15 @@ public static class KadDhtProtocolExtensions
             if (options.Mode != KadDhtMode.Server)
                 return new Message { Type = Message.Types.MessageType.AddProvider };
 
-            var senderPeerId = ctx.State.RemoteAddress?.GetPeerId();
             var logger = loggerFactory?.CreateLogger("KadDhtProtocolExtensions");
+            // RemotePublicKey can come from a plaintext identity exchange, which does not prove key possession.
+            // Only accept provider announcements when an authenticated transport recorded the verified identity.
+            var senderPeerId = ctx.State.AuthenticatedRemotePeerId;
+            if (senderPeerId is null)
+            {
+                logger?.LogDebug("Dropped ADD_PROVIDER: session has no transport-authenticated remote identity.");
+                return new Message { Type = Message.Types.MessageType.AddProvider };
+            }
             bool logMismatch = logger?.IsEnabled(LogLevel.Debug) == true;
             ByteString? firstMismatch = null;
             int rejectedCount = 0;
@@ -222,7 +229,7 @@ public static class KadDhtProtocolExtensions
             foreach (var wirePeer in request.ProviderPeers.Take(options.MaxProvidersPerKey))
             {
                 if (!WirePeerPolicy.IsValidIdentity(wirePeer.Id.Span, options.MaxPeerIdBytes)) continue;
-                if (senderPeerId is not null && !wirePeer.Id.Span.SequenceEqual(senderPeerId.Bytes))
+                if (!wirePeer.Id.Span.SequenceEqual(senderPeerId.Bytes))
                 {
                     if (logMismatch) firstMismatch ??= wirePeer.Id;
                     rejectedCount++;

@@ -121,6 +121,8 @@ public class TlsProtocolTests
             Assert.That(received, Is.EqualTo(sent));
             Assert.That(new Identity(dialerContext.State.RemotePublicKey!).PeerId, Is.EqualTo(TestPeers.PeerId(2)));
             Assert.That(new Identity(listenerContext.State.RemotePublicKey!).PeerId, Is.EqualTo(TestPeers.PeerId(1)));
+            Assert.That(dialerContext.State.AuthenticatedRemotePeerId, Is.EqualTo(TestPeers.PeerId(2)));
+            Assert.That(listenerContext.State.AuthenticatedRemotePeerId, Is.EqualTo(TestPeers.PeerId(1)));
             Assert.That(dialerContext.State.RemoteAddress!.GetPeerId(), Is.EqualTo(TestPeers.PeerId(2)));
             Assert.That(dialerContext.State.RemoteAddress!.ToString(), Is.EqualTo(expectedDialAddress));
             Assert.That(listenerContext.State.RemoteAddress!.GetPeerId(), Is.EqualTo(TestPeers.PeerId(1)));

@@ -34,7 +34,7 @@ public class ProviderAnnouncementTests
         localPeer.DialAsync(remotePeer, Arg.Any<CancellationToken>()).Returns(session);
         var providerStore = new InMemoryProviderStore(20);
         var wireProtocol = CreateWireProtocol(providerStore);
-        var context = CreateContext(identity.PeerId);
+        var context = CreateContext(identity);
         var republished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         int announcements = 0;
 
@@ -103,11 +103,12 @@ public class ProviderAnnouncementTests
     [Test]
     public async Task Listen_AddProvider_StoresWithoutWritingResponse()
     {
-        var peerId = new Identity(new byte[32]).PeerId;
+        var identity = new Identity(new byte[32]);
+        var peerId = identity.PeerId;
         var store = new InMemoryProviderStore(20);
         var protocol = CreateWireProtocol(store);
         var channel = new Channel();
-        var listen = protocol.ListenAsync(channel.Reverse, CreateContext(peerId));
+        var listen = protocol.ListenAsync(channel.Reverse, CreateContext(identity));
         byte[] key = [1, 2, 3];
         try
         {
@@ -152,6 +153,19 @@ public class ProviderAnnouncementTests
     {
         var context = Substitute.For<ISessionContext>();
         context.State.Returns(new State { RemoteAddress = Multiaddress.Decode($"/p2p/{peerId}") });
+        return context;
+    }
+
+    // An authenticated sender carries the handshake-verified public key alongside its address.
+    private static ISessionContext CreateContext(Identity identity)
+    {
+        var context = Substitute.For<ISessionContext>();
+        context.State.Returns(new State
+        {
+            RemoteAddress = Multiaddress.Decode($"/p2p/{identity.PeerId}"),
+            RemotePublicKey = identity.PublicKey,
+            AuthenticatedRemotePeerId = identity.PeerId
+        });
         return context;
     }
 

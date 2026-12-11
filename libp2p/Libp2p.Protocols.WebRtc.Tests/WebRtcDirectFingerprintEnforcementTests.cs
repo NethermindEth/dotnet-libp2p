@@ -157,6 +157,8 @@ public class WebRtcDirectFingerprintEnforcementTests
                 "The dialer must have authenticated the listener's libp2p identity.");
             Assert.That(new Identity(peers.Listener.State.RemotePublicKey!).PeerId, Is.EqualTo(peers.DialerIdentity.PeerId),
                 "And the listener the dialer's.");
+            Assert.That(peers.Dialer.State.AuthenticatedRemotePeerId, Is.EqualTo(peers.ListenerIdentity.PeerId));
+            Assert.That(peers.Listener.State.AuthenticatedRemotePeerId, Is.EqualTo(peers.DialerIdentity.PeerId));
             Assert.That(peers.Listener.Failed.Task.IsCompleted, Is.False, "Nothing may have been logged as a failure.");
         });
     }
