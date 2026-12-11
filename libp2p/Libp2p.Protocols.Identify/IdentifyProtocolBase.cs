@@ -200,10 +200,6 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         _logger?.LogDebug("Sent peer info {identify}", identify);
     }
 
-    /// <summary>
-    /// Expands wildcard listen addresses (0.0.0.0, ::) to concrete network interface IPs.
-    /// Non-wildcard addresses are passed through unchanged.
-    /// </summary>
     /// <summary>Whether an advertised address belongs in <c>ListenAddrs</c>.</summary>
     /// <remarks>
     /// An address with an IP component is judged on that IP through <c>ToEndPoint</c>, which
@@ -231,6 +227,10 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         }
     }
 
+    /// <summary>
+    /// Expands wildcard listen addresses (0.0.0.0, ::) to concrete network interface IPs.
+    /// Non-wildcard addresses are passed through unchanged.
+    /// </summary>
     internal static IEnumerable<Multiaddress> ExpandWildcardAddresses(IEnumerable<Multiaddress> addresses)
     {
         foreach (Multiaddress addr in addresses)
