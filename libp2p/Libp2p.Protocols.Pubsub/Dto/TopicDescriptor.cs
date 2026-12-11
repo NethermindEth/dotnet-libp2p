@@ -121,10 +121,12 @@ namespace Nethermind.Libp2p.Protocols.Pubsub.Dto {
     /// <summary>Field number for the "auth" field.</summary>
     public const int AuthFieldNumber = 2;
     private global::Nethermind.Libp2p.Protocols.Pubsub.Dto.TopicDescriptor.Types.AuthOpts auth_;
-    /// <summary>
-    /// AuthOpts and EncOpts are unused as of Oct 2018, but
-    /// are planned to be used in future.
-    /// </summary>
+    /**
+     * <summary>
+     *  AuthOpts and EncOpts are unused as of Oct 2018, but
+     *  are planned to be used in future.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Nethermind.Libp2p.Protocols.Pubsub.Dto.TopicDescriptor.Types.AuthOpts Auth {
