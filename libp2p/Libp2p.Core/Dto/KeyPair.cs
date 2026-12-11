@@ -26,9 +26,10 @@ namespace Nethermind.Libp2p.Core.Dto {
           string.Concat(
             "Cg1LZXlQYWlyLnByb3RvIjEKCVB1YmxpY0tleRIWCgRUeXBlGAEgAigOMggu",
             "S2V5VHlwZRIMCgREYXRhGAIgAigMIjIKClByaXZhdGVLZXkSFgoEVHlwZRgB",
-            "IAIoDjIILktleVR5cGUSDAoERGF0YRgCIAIoDCo5CgdLZXlUeXBlEgcKA1JT",
-            "QRAAEgsKB0VkMjU1MTkQARINCglTZWNwMjU2azEQAhIJCgVFQ0RTQRADQh2q",
-            "AhpOZXRoZXJtaW5kLkxpYnAycC5Db3JlLkR0bw=="));
+            "IAIoDjIILktleVR5cGUSDAoERGF0YRgCIAIoDCpOCgdLZXlUeXBlEgcKA1JT",
+            "QRAAEgsKB0VkMjU1MTkQARINCglTZWNwMjU2azEQAhIJCgVFQ0RTQRADEggK",
+            "BFBLSVgQQBIJCgVQS0NTOBBBQh2qAhpOZXRoZXJtaW5kLkxpYnAycC5Db3Jl",
+            "LkR0bw=="));
       descriptor = pbr::FileDescriptor.FromGeneratedCode(descriptorData,
           new pbr::FileDescriptor[] { },
           new pbr::GeneratedClrTypeInfo(new[] {typeof(global::Nethermind.Libp2p.Core.Dto.KeyType), }, null, new pbr::GeneratedClrTypeInfo[] {
@@ -45,6 +46,12 @@ namespace Nethermind.Libp2p.Core.Dto {
     [pbr::OriginalName("Ed25519")] Ed25519 = 1,
     [pbr::OriginalName("Secp256k1")] Secp256K1 = 2,
     [pbr::OriginalName("ECDSA")] Ecdsa = 3,
+    /// <summary>
+    /// Generic containers (libp2p/specs#711, not final): a DER SubjectPublicKeyInfo
+    /// and a DER OneAsymmetricKey. Only ML-DSA keys are accepted in them.
+    /// </summary>
+    [pbr::OriginalName("PKIX")] Pkix = 64,
+    [pbr::OriginalName("PKCS8")] Pkcs8 = 65,
   }
 
   #endregion

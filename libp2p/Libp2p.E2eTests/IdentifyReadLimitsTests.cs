@@ -29,7 +29,11 @@ public class IdentifyReadLimitsTests
         Assert.That(message.CalculateSize(), Is.EqualTo(size));
         Channel channel = new();
         Task read = ReadAsync(channel, Context(sender), push);
-        Task write = channel.Reverse.WriteSizeAndProtobufAsync(message).AsTask();
+        Task write = Task.Run(async () =>
+        {
+            await channel.Reverse.WriteSizeAndProtobufAsync(message);
+            await channel.Reverse.WriteEofAsync();
+        });
 
         try
         {

@@ -137,7 +137,11 @@ public class IdentifyResultTests
         Channel channel = new();
         ISessionContext context = Substitute.For<ISessionContext>();
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2), RemotePublicKey = remote.PublicKey });
-        Task writer = channel.Reverse.WriteSizeAndProtobufAsync(message).AsTask();
+        Task writer = Task.Run(async () =>
+        {
+            await channel.Reverse.WriteSizeAndProtobufAsync(message);
+            await channel.Reverse.WriteEofAsync();
+        });
         try
         {
             if (push)

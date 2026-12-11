@@ -154,7 +154,11 @@ public class PeerStoreWiringTests
             SignedPeerRecord = record
         };
         Channel identifyChannel = new();
-        Task writer = identifyChannel.Reverse.WriteSizeAndProtobufAsync(message).AsTask();
+        Task writer = Task.Run(async () =>
+        {
+            await identifyChannel.Reverse.WriteSizeAndProtobufAsync(message);
+            await identifyChannel.Reverse.WriteEofAsync();
+        });
         try
         {
             await protocols.OfType<IdentifyProtocol>().Single().DialAsync(identifyChannel, context);

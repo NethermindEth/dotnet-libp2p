@@ -116,6 +116,8 @@ public class IdentifyExposureTests
         ISessionContext senderContext = SenderContext(sender);
         Task receive = new IdentifyPushProtocol(stack, peerStore: receiverStore).ListenAsync(channel.Reverse, ReceiverContext(sender));
         await new IdentifyPushProtocol(stack).DialAsync(channel, senderContext, 2);
+        // the stack closes a stream when its protocol returns
+        await channel.WriteEofAsync();
         await receive;
 
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SupportedProtocols, Is.EqualTo(new[] { "/visible/1" }));
@@ -132,6 +134,7 @@ public class IdentifyExposureTests
             .ListenAsync(channel, ReceiverContext(sender));
 
         await channel.Reverse.WriteSizeAndProtobufAsync(new Identify { PublicKey = sender.PublicKey.ToByteString() });
+        await channel.Reverse.WriteEofAsync();
         await receive;
 
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SupportedProtocols, Is.EqualTo(new[] { "/known/1" }));
@@ -148,6 +151,7 @@ public class IdentifyExposureTests
             .DialAsync(channel, ReceiverContext(sender));
 
         await channel.Reverse.WriteSizeAndProtobufAsync(new Identify { PublicKey = sender.PublicKey.ToByteString() });
+        await channel.Reverse.WriteEofAsync();
         await receive;
 
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SupportedProtocols, Is.Empty);
@@ -164,6 +168,7 @@ public class IdentifyExposureTests
             .ListenAsync(channel, ReceiverContext(sender));
 
         await channel.Reverse.WriteSizeAndProtobufAsync(new Identify { Protocols = { "/next/1" } });
+        await channel.Reverse.WriteEofAsync();
         await receive;
 
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SupportedProtocols, Is.EqualTo(new[] { "/next/1" }));
@@ -184,6 +189,7 @@ public class IdentifyExposureTests
             PublicKey = TestPeers.Identity(97).PublicKey.ToByteString(),
             Protocols = { "/next/1" }
         });
+        await channel.Reverse.WriteEofAsync();
 
         Assert.ThrowsAsync<PeerConnectionException>(async () => await receive);
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SupportedProtocols, Is.EqualTo(new[] { "/old/1" }));
@@ -199,6 +205,7 @@ public class IdentifyExposureTests
             .DialAsync(channel, ReceiverContext(sender));
 
         await channel.Reverse.WriteSizeAndProtobufAsync(new Identify { Protocols = { "/next/1" } });
+        await channel.Reverse.WriteEofAsync();
 
         Assert.ThrowsAsync<PeerConnectionException>(async () => await receive);
         Assert.That(receiverStore.TryGetPeerInfo(sender.PeerId, out _), Is.False);
@@ -221,6 +228,7 @@ public class IdentifyExposureTests
             SignedPeerRecord = signedRecord,
             Protocols = { "/old/1" }
         });
+        await initialChannel.Reverse.WriteEofAsync();
         await initialRead;
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SignedPeerRecord, Is.EqualTo(signedRecord));
 
@@ -228,6 +236,7 @@ public class IdentifyExposureTests
         Task pushRead = new IdentifyPushProtocol(new ProtocolStackSettings(), settings, receiverStore)
             .ListenAsync(pushChannel, ReceiverContext(sender));
         await pushChannel.Reverse.WriteSizeAndProtobufAsync(new Identify { Protocols = { "/next/1" } });
+        await pushChannel.Reverse.WriteEofAsync();
         await pushRead;
 
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SupportedProtocols, Is.EqualTo(new[] { "/next/1" }));
@@ -240,6 +249,7 @@ public class IdentifyExposureTests
             SignedPeerRecord = ByteString.Empty,
             Protocols = { "/invalid/1" }
         });
+        await invalidChannel.Reverse.WriteEofAsync();
 
         Assert.ThrowsAsync<PeerConnectionException>(async () => await invalidRead);
         Assert.That(receiverStore.ReadPeerInfo(sender.PeerId).SupportedProtocols, Is.EqualTo(new[] { "/next/1" }));
@@ -256,6 +266,7 @@ public class IdentifyExposureTests
             .ListenAsync(channel, ReceiverContext(sender));
 
         await channel.Reverse.WriteSizeAndProtobufAsync(new Identify { Protocols = { "/new/1" } });
+        await channel.Reverse.WriteEofAsync();
 
         Assert.ThrowsAsync<PeerConnectionException>(async () => await receive);
         Assert.That(receiverStore.TryGetPeerInfo(sender.PeerId, out _), Is.False);

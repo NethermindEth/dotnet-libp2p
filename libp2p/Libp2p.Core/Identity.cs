@@ -93,6 +93,12 @@ public class Identity
                     privateKeyData = ByteString.CopyFrom(rsa.ExportECPrivateKey());
                 }
                 break;
+            case KeyType.Pkix:
+            case KeyType.Pkcs8:
+                // Either container asks for an ML-DSA identity; the private key is always PKCS8.
+                type = KeyType.Pkcs8;
+                privateKeyData = ByteString.CopyFrom(MLDsaKeys.GeneratePrivateKey());
+                break;
             default:
                 throw new NotImplementedException($"{type} generation is not supported");
         }
@@ -144,6 +150,9 @@ public class Identity
                     publicKeyData = ByteString.CopyFrom(ecdsa.ExportSubjectPublicKeyInfo());
                 }
                 break;
+            case KeyType.Pkcs8:
+                // The two halves of an ML-DSA key pair travel in different containers.
+                return new() { Type = KeyType.Pkix, Data = ByteString.CopyFrom(MLDsaKeys.GetPublicKey(privateKey.Data.Span)) };
             default:
                 throw new NotImplementedException($"{privateKey.Type} is not supported");
         }
@@ -225,6 +234,8 @@ public class Identity
                     ecdsa.ImportSubjectPublicKeyInfo(PublicKey.Data.Span, out _);
                     return ecdsa.VerifyData(message, signature, HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
                 }
+            case KeyType.Pkix:
+                return MLDsaKeys.Verify(PublicKey.Data.Span, message, signature);
             default:
                 throw new NotImplementedException($"{PublicKey.Type} is not supported");
         }
@@ -274,6 +285,8 @@ public class Identity
                     signer.BlockUpdate(message, 0, message.Length);
                     return signer.GenerateSignature();
                 }
+            case KeyType.Pkix:
+                return MLDsaKeys.Sign(PrivateKey.Data.Span, message);
             default:
                 throw new NotImplementedException($"{PublicKey.Type} is not supported");
         }
