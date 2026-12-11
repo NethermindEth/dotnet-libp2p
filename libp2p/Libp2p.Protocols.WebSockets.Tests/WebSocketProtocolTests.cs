@@ -126,12 +126,32 @@ public class WebSocketProtocolTests
         await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
             .WaitAsync(TimeSpan.FromSeconds(30));
 
+        // Carrying the local peer id, as every listen address does: LocalPeer.PrepareAddresses adds
+        // it to the bound address, and an address published without it cannot be dialled.
         string expected =
-            $"/dns4/1-1-1-1.{AutoTlsDomain.GetPeerDomain(listener.Identity.PeerId)}/tcp/443/wss";
+            $"/dns4/1-1-1-1.{AutoTlsDomain.GetPeerDomain(listener.Identity.PeerId)}/tcp/443/wss"
+            + $"/p2p/{listener.Identity.PeerId}";
 
         // The revision replaces the bound address rather than joining it.
         await WaitUntil(() => listener.ListenAddresses.Any(a => a.ToString() == expected));
         Assert.That(listener.ListenAddresses.Select(a => a.ToString()), Is.EqualTo(new[] { expected }));
+
+        Multiaddress published = listener.ListenAddresses.Single();
+        Assert.That(published.GetPeerId(), Is.EqualTo(listener.Identity.PeerId), "the destination identity was lost");
+
+        // The configured list belongs to the caller's options and must come back untouched.
+        Assert.That(served.ToString(), Is.EqualTo("/ip4/1.1.1.1/tcp/443/wss"));
+
+        // Usable through the ordinary peer API: a dialer must get as far as trying the endpoint,
+        // not refuse the address outright for want of a peer id.
+        await using ServiceProvider dialerServices = new ServiceCollection()
+            .AddSingleton(new PeerResourceLimits(connectionTimeout: TimeSpan.FromSeconds(1)))
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+        await using ILocalPeer dialer = dialerServices.GetRequiredService<IPeerFactory>().Create();
+
+        Exception? refusal = Assert.CatchAsync(async () => await dialer.DialAsync(published));
+        Assert.That(refusal!.Message, Does.Not.Contain("missing a peer id"));
     }
 
     /// <summary>
@@ -251,7 +271,8 @@ public class WebSocketProtocolTests
 
         Assert.That(provider.ConfiguredIdentity, Is.Not.Null, "the provider was never given the identity");
         Assert.That(listener.ListenAddresses.Select(a => a.ToString()),
-            Is.EqualTo(new[] { configured.ToString() }), "nothing was advertised for the endpoint");
+            Is.EqualTo(new[] { $"{configured}/p2p/{listener.Identity.PeerId}" }),
+            "nothing was advertised for the endpoint");
     }
 
     /// <summary>A provider that finds its certificate only once it knows which peer it is for.</summary>

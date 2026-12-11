@@ -190,7 +190,9 @@ public sealed class WebSocketProtocol(
 
         // A node behind a port mapping binds privately and serves publicly, so the endpoint worth
         // naming is the configured one, external port included. Nobody can reach the bound address.
-        Multiaddress endpoint = AnnouncedWssEndpoint(options.AnnouncedAddresses) ?? listenAddr;
+        Multiaddress endpoint = AnnouncedWssEndpoint(options.AnnouncedAddresses) is { } configured
+            ? WithPeerId(configured, identity.PeerId)
+            : listenAddr;
 
         Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(endpoint, identity.PeerId, options.ForgeDomain);
         IReadOnlyList<Multiaddress> probeAddresses = [];
@@ -230,6 +232,17 @@ public sealed class WebSocketProtocol(
         _logger?.LogDebug("Publishing WebSocket listener {Endpoint} as {Announced}", listenAddr, serves);
         context.ListenerReady(serves);
     }
+
+    /// <summary>The address carrying this peer's id, as every bound listen address carries it.</summary>
+    /// <remarks>
+    /// <see cref="LocalPeer.PrepareAddresses"/> adds the id to each address a peer listens on, so an
+    /// address published without one cannot be dialled: it is refused outright for want of a
+    /// destination, or filtered out of a list. A configured endpoint has no reason to carry it, so it
+    /// is added here -- on a clone, because the configured list belongs to the caller's options and
+    /// <c>Add</c> mutates its receiver.
+    /// </remarks>
+    internal static Multiaddress WithPeerId(Multiaddress address, PeerId peerId) =>
+        address.Has<P2P>() ? address : address.Clone().Add<P2P>(peerId.ToString());
 
     /// <summary>The configured secure WebSocket endpoint this listener serves, if there is one.</summary>
     /// <remarks>
