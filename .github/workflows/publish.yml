@@ -24,12 +24,30 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    outputs:
+      packages: ${{ steps.packages.outputs.ids }}
     env:
       BUILD_CONFIG: Release
       NUGET_URL: ${{ inputs.feed == 'Staging' && 'https://int.nugettest.org' || 'https://www.nuget.org' }}
       NUGET_SOURCE: ${{ inputs.feed == 'Staging' && 'https://apiint.nugettest.org' || 'https://api.nuget.org' }}/v3/index.json
       WORKING_DIR: .
     steps:
+
+      # Runs before anything is built: a published version cannot be withdrawn, and the release tag is named after it.
+      - name: Validate version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # Accept only the spelling NuGet keeps: it drops leading zeros and build metadata,
+          # and the packages would then carry another version than the tag.
+          number='(0|[1-9][0-9]*)'
+          label="($number|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+          if [[ ! "$VERSION" =~ ^$number\.$number\.$number(-$label(\.$label)*)?$ ]]; then
+            echo "::error::Version $VERSION is not a normalized release version such as 1.2.3 or 1.2.3-preview.4."
+            exit 1
+          fi
 
       - name: Check out repository
         uses: actions/checkout@v7
@@ -47,26 +65,19 @@ jobs:
           python3 .github/scripts/discover_test_projects.py > "$RUNNER_TEMP/test-projects.txt"
           cat "$RUNNER_TEMP/test-projects.txt"
 
-      - name: Generate CI solution
-        working-directory: ${{ env.WORKING_DIR }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          python3 .github/scripts/discover_test_projects.py --ci-solution > "$RUNNER_TEMP/ci.slnx"
-
       - name: Install dependencies
         working-directory: ${{ env.WORKING_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          dotnet restore "$RUNNER_TEMP/ci.slnx" -p:RestoreConfigFile="$PWD/nuget.config"
+          dotnet restore Libp2p.slnx -p:RestoreConfigFile="$PWD/nuget.config"
 
       - name: Build
         working-directory: ${{ env.WORKING_DIR }}
         shell: bash
         run: |
           set -euo pipefail
-          dotnet build "$RUNNER_TEMP/ci.slnx" -c ${{ env.BUILD_CONFIG }} --no-restore -p:Version=${{ inputs.version }}
+          dotnet build Libp2p.slnx -c ${{ env.BUILD_CONFIG }} --no-restore -p:Version=${{ inputs.version }}
 
       - name: Test
         timeout-minutes: 30
@@ -99,7 +110,7 @@ jobs:
           PACK_OPTS: -c ${{ env.BUILD_CONFIG }} --no-build -p:Version=${{ inputs.version }}
           NO_VERSION_PACK_OPTS: -c ${{ env.BUILD_CONFIG }} --no-build
         run: |
-          dotnet pack libp2p/Nethermind.Channels ${{ env.PACK_OPTS }}
+          dotnet pack libp2p/Libp2p.Channels ${{ env.PACK_OPTS }}
           dotnet pack libp2p/Libp2p ${{ env.PACK_OPTS }}
           dotnet pack libp2p/Libp2p.Core ${{ env.PACK_OPTS }}
           dotnet pack libp2p/Libp2p.OpenTelemetry ${{ env.PACK_OPTS }}
@@ -126,3 +137,81 @@ jobs:
 
           dotnet nuget push **/*.nupkg --skip-duplicate \
             -k "${{ steps.login.outputs.NUGET_API_KEY }}" -s ${{ env.NUGET_SOURCE }}
+
+      - name: List released packages
+        id: packages
+        working-directory: ${{ env.WORKING_DIR }}
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # The tag job checks the commit that each of these records on the feed.
+          ids=()
+          while IFS= read -r file; do
+            name=${file##*/}
+            ids+=("${name%".$VERSION.nupkg"}")
+          done < <(find . -name "*.$VERSION.nupkg" | sort)
+          if [[ ${#ids[@]} -eq 0 ]]; then
+            echo "::error::No package was built with version $VERSION."
+            exit 1
+          fi
+          echo "ids=${ids[*]}" >> "$GITHUB_OUTPUT"
+
+  tag:
+    name: Tag release
+    needs: publish
+    if: inputs.feed == 'Production'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.version }}
+      TAG: v${{ inputs.version }}
+      PACKAGES: ${{ needs.publish.outputs.packages }}
+      PACKAGE_BASE_ADDRESS: https://api.nuget.org/v3-flatcontainer
+    steps:
+
+      - name: Create version tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Resolve the tag to a commit: the ref of an annotated tag holds the tag object, not the commit.
+          if existing=$(gh api -H "Accept: application/vnd.github.sha" \
+              "repos/$GITHUB_REPOSITORY/commits/refs/tags/$TAG" 2>/dev/null); then
+            if [[ "$existing" == "$GITHUB_SHA" ]]; then
+              echo "$TAG already points at $GITHUB_SHA."
+            else
+              # A republished version is skipped by NuGet, so the existing tag still names the released commit.
+              echo "::warning::$TAG already points at $existing, not $GITHUB_SHA; leaving it unchanged."
+            fi
+            exit 0
+          fi
+
+          # NuGet skips a package that already exists, so a run from another commit can succeed without
+          # publishing it. Tag this commit only if every package of the version records it as its source.
+          read -ra ids <<< "$PACKAGES"
+          if [[ ${#ids[@]} -eq 0 ]]; then
+            echo "::error::The publish job listed no packages to check."
+            exit 1
+          fi
+          waits=0
+          for id in "${ids[@]}"; do
+            url="$PACKAGE_BASE_ADDRESS/${id,,}/${VERSION,,}/${id,,}.nuspec"
+            # NuGet serves a new package only after validating it, usually within minutes. Wait up to 30 in total.
+            until nuspec=$(curl --fail --silent --location --max-time 30 "$url"); do
+              if (( ++waits > 60 )); then
+                echo "::error::$id $VERSION is not available on NuGet yet. Re-run this job once it is listed."
+                exit 1
+              fi
+              echo "Waiting for $id $VERSION to be listed."
+              sleep 30
+            done
+            commit=$(sed -n 's/.*<repository[^>]* commit="\([^"]*\)".*/\1/p' <<< "$nuspec")
+            if [[ "$commit" != "$GITHUB_SHA" ]]; then
+              echo "::error::$id $VERSION was built from ${commit:-an unrecorded commit}, not $GITHUB_SHA; not tagging."
+              exit 1
+            fi
+          done
+          gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"

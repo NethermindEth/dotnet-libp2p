@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using BenchmarkDotNet.Attributes;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
@@ -24,19 +23,11 @@ public class TlsTransferBenchmarks
     private IChannel _receiver = null!;
     private Task _dial = null!;
     private Task _listen = null!;
-    private ReadOnlySequence<byte> _chunk;
-
-    /// <summary>1: one array per write. 2: a separate frame header in front of the payload, as a multiplexer writes it.</summary>
-    [Params(1, 2)]
-    public int Segments { get; set; }
+    private readonly byte[] _chunk = new byte[HeaderLength + PayloadLength];
 
     [GlobalSetup]
     public void Setup()
     {
-        _chunk = Segments == 1
-            ? new ReadOnlySequence<byte>(new byte[HeaderLength + PayloadLength])
-            : new ReadOnlySequence<byte>(new byte[PayloadLength]).Prepend(new byte[HeaderLength]);
-
         _down = new Channel();
         _dialerUp = new Channel();
         _listenerUp = new Channel();
@@ -86,7 +77,7 @@ public class TlsTransferBenchmarks
     {
         Task write = Task.Run(async () =>
         {
-            for (int sent = 0; sent < TransferBytes; sent += (int)_chunk.Length)
+            for (int sent = 0; sent < TransferBytes; sent += _chunk.Length)
             {
                 await _sender.WriteAsync(_chunk);
             }
@@ -96,7 +87,8 @@ public class TlsTransferBenchmarks
         long received = 0;
         while (received < target)
         {
-            received += (await _receiver.ReadAsync(0, ReadBlockingMode.WaitAny).OrThrow()).Length;
+            using ReadResult read = await _receiver.ReadAsync(0, ReadBlockingMode.WaitAny);
+            received += read.OrThrow().Length;
         }
 
         await write;

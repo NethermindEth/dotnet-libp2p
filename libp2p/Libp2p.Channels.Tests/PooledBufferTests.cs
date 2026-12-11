@@ -5,7 +5,7 @@ using System.Buffers;
 using System.Runtime.InteropServices;
 using NUnit.Framework;
 
-namespace Nethermind.Channels.Tests;
+namespace Nethermind.Libp2p.Channels.Tests;
 
 public class PooledBufferTests
 {
@@ -15,8 +15,8 @@ public class PooledBufferTests
     {
         TrackingPool pool = new();
         PooledBuffer buffer = PooledBuffer.Rent(length, pool);
-        Memory<byte> memory = buffer;
-        ReadOnlyMemory<byte> readOnlyMemory = buffer;
+        Memory<byte> memory = buffer.Memory;
+        ReadOnlyMemory<byte> readOnlyMemory = buffer.ReadOnlyMemory;
         Assert.That(buffer.Length, Is.EqualTo(length));
         Assert.That(memory.Length, Is.EqualTo(length));
         Assert.That(readOnlyMemory.Length, Is.EqualTo(length));

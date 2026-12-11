@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
@@ -128,7 +127,7 @@ public class MultistreamProtocolTests
         await downChannel.WriteLineAsync(proto1.Id);
         await dialTask;
 
-        ReadResult extraWrite = await downChannel.ReadAsync(0, ReadBlockingMode.DoNotWait);
+        using ReadResult extraWrite = await downChannel.ReadAsync(0, ReadBlockingMode.DoNotWait);
         Assert.That(extraWrite.Data.Length, Is.Zero);
         _ = peerContext.Received().Upgrade(downChannelFromProtocolPov, proto1);
         await downChannel.CloseAsync();
@@ -306,7 +305,7 @@ public class MultistreamProtocolTests
         public TaskAwaiter GetAwaiter() => inner.GetAwaiter();
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
             => inner.ReadAsync(length, blockingMode, token);
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             Interlocked.Increment(ref _writes);
             return inner.WriteAsync(bytes, token);

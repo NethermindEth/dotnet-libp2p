@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Google.Protobuf.WellKnownTypes;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.Extensions;
@@ -18,7 +17,7 @@ public class ChannelTests
         await channel.Reverse.WriteEofAsync();
         if (close) await channel.CloseAsync();
 
-        ReadResult empty = await channel.ReadAsync(0);
+        using ReadResult empty = await channel.ReadAsync(0);
         Assert.That(empty.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(empty.Data.IsEmpty, Is.True);
         Assert.That((await channel.ReadAsync(1)).Result, Is.EqualTo(IOResult.Ended));
@@ -67,12 +66,12 @@ public class ChannelTests
         Task<ReadResult> pending = channel.ReadAsync(1).AsTask();
         try
         {
-            ReadResult empty = await channel.ReadAsync(0).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+            using ReadResult empty = await channel.ReadAsync(0).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
             Assert.That(empty.Result, Is.EqualTo(IOResult.Ok));
             Assert.That(empty.Data.IsEmpty, Is.True);
             Assert.That(pending.IsCompleted, Is.False);
 
-            Task<IOResult> write = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 7 })).AsTask();
+            Task<IOResult> write = channel.Reverse.WriteAsync(new byte[] { 7 }).AsTask();
             Assert.That((await pending.WaitAsync(TimeSpan.FromSeconds(2))).Data.ToArray(), Is.EqualTo(new byte[] { 7 }));
             Assert.That(await write, Is.EqualTo(IOResult.Ok));
         }
@@ -87,7 +86,7 @@ public class ChannelTests
     public async Task ExactZeroRead_DoesNotConsumeBufferedData()
     {
         Channel channel = new();
-        Task<IOResult> write = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 3, 9 })).AsTask();
+        Task<IOResult> write = channel.Reverse.WriteAsync(new byte[] { 3, 9 }).AsTask();
         Assert.That((await channel.ReadAsync(0)).Result, Is.EqualTo(IOResult.Ok));
         Assert.That(write.IsCompleted, Is.False);
         Assert.That((await channel.ReadAsync(2)).Data.ToArray(), Is.EqualTo(new byte[] { 3, 9 }));
@@ -100,7 +99,7 @@ public class ChannelTests
     {
         Channel channel = new();
         IReader reader = new EofBeforeEmptyBodyReader(channel, close);
-        Task<IOResult> prefix = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0 })).AsTask();
+        Task<IOResult> prefix = channel.Reverse.WriteAsync(new byte[] { 0 }).AsTask();
 
         Empty message = await reader.ReadPrefixedProtobufAsync(Empty.Parser).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
 
@@ -147,8 +146,8 @@ public class ChannelTests
             foreach (Channel direction in new[] { channel, channel.Reverse })
             {
                 byte[] bytes = [3, 7, 11];
-                Task<IOResult> write = direction.WriteAsync(new ReadOnlySequence<byte>(bytes)).AsTask();
-                ReadResult read = await direction.Reverse.ReadAsync(bytes.Length);
+                Task<IOResult> write = direction.WriteAsync(bytes).AsTask();
+                using ReadResult read = await direction.Reverse.ReadAsync(bytes.Length);
                 Assert.That(read.Data.ToArray(), Is.EqualTo(bytes));
                 Assert.That(await write, Is.EqualTo(IOResult.Ok));
             }
@@ -164,11 +163,11 @@ public class ChannelTests
     public async Task TeardownAbortsUnreadAndQueuedWrites(string teardown, bool reverse)
     {
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1 }).AsTask();
         Assert.That(write.IsCompleted, Is.False);
         Assert.That(((Channel.ReaderWriter)channel.Writer).TryWriteEof(), Is.False,
             "The unread write must own the write semaphore before teardown.");
-        Task<IOResult> queuedWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 })).AsTask();
+        Task<IOResult> queuedWrite = channel.WriteAsync(new byte[] { 2 }).AsTask();
         Assert.That(queuedWrite.IsCompleted, Is.False);
 
         IChannel closing = reverse ? channel.Reverse : channel;
@@ -182,7 +181,7 @@ public class ChannelTests
         await close.WaitAsync(TimeSpan.FromSeconds(2));
         IOResult writeResult = await write.WaitAsync(TimeSpan.FromSeconds(2));
         IOResult queuedResult = await queuedWrite.WaitAsync(TimeSpan.FromSeconds(2));
-        ReadResult readResult = await channel.Reverse.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        using ReadResult readResult = await channel.Reverse.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
 
         Assert.Multiple(() =>
         {
@@ -193,7 +192,7 @@ public class ChannelTests
         });
         Assert.CatchAsync<ChannelAbortedException>(async () =>
         {
-            await foreach (ReadOnlySequence<byte> _ in channel.Reverse.ReadAllAsync()) { }
+            await foreach (ReadResult _ in channel.Reverse.ReadAllAsync()) { }
         });
     }
 
@@ -201,7 +200,7 @@ public class ChannelTests
     public async Task CloseWithUnreadInboundWriteAbortsOutboundRead()
     {
         Channel channel = new();
-        Task<IOResult> inboundWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> inboundWrite = channel.WriteAsync(new byte[] { 1 }).AsTask();
 
         await channel.CloseAsync();
 
@@ -213,8 +212,8 @@ public class ChannelTests
     public async Task CompletedOutboundRemainsEndedWhenInboundWriteIsDiscarded()
     {
         Channel channel = new();
-        Task<IOResult> inboundWrite = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 })).AsTask();
-        Task<IOResult> outboundWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 3, 4 })).AsTask();
+        Task<IOResult> inboundWrite = channel.Reverse.WriteAsync(new byte[] { 1, 2 }).AsTask();
+        Task<IOResult> outboundWrite = channel.WriteAsync(new byte[] { 3, 4 }).AsTask();
 
         Assert.That((await channel.Reverse.ReadAsync(2)).Data.ToArray(), Is.EqualTo(new byte[] { 3, 4 }));
         Assert.That(await outboundWrite, Is.EqualTo(IOResult.Ok));
@@ -229,7 +228,7 @@ public class ChannelTests
     public async Task ProtocolCompletionAbortsAnUnfinishedOutboundWrite()
     {
         Channel channel = new();
-        Task<IOResult> unfinishedWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> unfinishedWrite = channel.WriteAsync(new byte[] { 1 }).AsTask();
         Assert.That(((Channel.ReaderWriter)channel.Writer).TryWriteEof(), Is.False);
 
         await channel.CompleteProtocolAsync();
@@ -242,7 +241,7 @@ public class ChannelTests
     public async Task ExplicitAbortIsDistinctFromEndWithoutPendingIo()
     {
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2, 3 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1, 2, 3 }).AsTask();
         Assert.That((await channel.Reverse.ReadAsync(3)).Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
 
@@ -256,14 +255,14 @@ public class ChannelTests
     public async Task CloseReadKeepsDeliveredDataAndEofReadableWhileFailingWrites()
     {
         Channel channel = new();
-        Task<IOResult> delivered = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 })).AsTask();
+        Task<IOResult> delivered = channel.WriteAsync(new byte[] { 1, 2 }).AsTask();
         Task<IOResult> eof = channel.WriteEofAsync().AsTask();
-        Task<IOResult> pendingInbound = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 8 })).AsTask();
+        Task<IOResult> pendingInbound = channel.Reverse.WriteAsync(new byte[] { 8 }).AsTask();
 
         await channel.CloseReadAsync();
 
         Assert.That(await pendingInbound.WaitAsync(TimeSpan.FromSeconds(2)), Is.EqualTo(IOResult.Aborted));
-        Assert.That(await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 9 })), Is.EqualTo(IOResult.Aborted));
+        Assert.That(await channel.Reverse.WriteAsync(new byte[] { 9 }), Is.EqualTo(IOResult.Aborted));
         Assert.That((await channel.ReadAsync(1)).Result, Is.EqualTo(IOResult.Aborted));
         Assert.That((await channel.Reverse.ReadAsync(2)).Data.ToArray(), Is.EqualTo(new byte[] { 1, 2 }));
         Assert.That((await channel.Reverse.ReadAsync(1)).Result, Is.EqualTo(IOResult.Ended));
@@ -283,7 +282,7 @@ public class ChannelTests
         Task<IOResult>? eof = null;
         if (pendingWrite)
         {
-            write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+            write = channel.WriteAsync(new byte[] { 1 }).AsTask();
             eof = channel.WriteEofAsync().AsTask();
         }
 
@@ -301,9 +300,9 @@ public class ChannelTests
         for (int i = 0; i < 1000; i++)
         {
             Channel channel = new();
-            Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+            Task<IOResult> write = channel.WriteAsync(new byte[] { 1 }).AsTask();
 
-            ReadResult read = await channel.Reverse.ReadAsync(1);
+            using ReadResult read = await channel.Reverse.ReadAsync(1);
             await channel.CloseAsync();
 
             Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 1 }));
@@ -321,7 +320,7 @@ public class ChannelTests
         await channel.CloseAsync();
 
         Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(2))).Result, Is.EqualTo(IOResult.Ended));
-        Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })),
+        Assert.That(await channel.WriteAsync(new byte[] { 1 }),
             Is.EqualTo(IOResult.Ended));
     }
 
@@ -331,8 +330,8 @@ public class ChannelTests
         Channel channel = new();
         Task<ReadResult> firstRead = channel.ReadAsync(1).AsTask();
         Task<ReadResult> secondRead = channel.ReadAsync(1).AsTask();
-        Task<IOResult> firstWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
-        Task<IOResult> secondWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 })).AsTask();
+        Task<IOResult> firstWrite = channel.WriteAsync(new byte[] { 1 }).AsTask();
+        Task<IOResult> secondWrite = channel.WriteAsync(new byte[] { 2 }).AsTask();
 
         await channel.CloseAsync();
 
@@ -347,7 +346,7 @@ public class ChannelTests
     {
         Channel channel = new();
         Task<ReadResult> read = channel.ReadAsync(2).AsTask();
-        IOResult firstWrite = await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }));
+        IOResult firstWrite = await channel.Reverse.WriteAsync(new byte[] { 1 });
         Assert.That(firstWrite, Is.EqualTo(IOResult.Ok));
 
         await channel.CloseAsync();
@@ -396,7 +395,7 @@ public class ChannelTests
         Channel channel = new();
         using Stream synchronous = channel.Reverse.AsStream();
         using Stream asynchronous = channel.Reverse.AsStream();
-        Task<IOResult> pendingWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> pendingWrite = channel.WriteAsync(new byte[] { 1 }).AsTask();
         await channel.CloseAsync();
         Assert.That(await pendingWrite, Is.EqualTo(IOResult.Aborted));
 
@@ -465,7 +464,7 @@ public class ChannelTests
         Task write = synchronous
             ? Task.Run(() => stream.Write(source, 0, source.Length))
             : stream.WriteAsync(source.AsMemory()).AsTask();
-        ReadOnlySequence<byte> received = (await channel.Reverse.ReadAsync(source.Length)).Data;
+        ReadOnlyMemory<byte> received = (await channel.Reverse.ReadAsync(source.Length)).Data;
         await write;
         source.AsSpan().Fill(0xAB);
 

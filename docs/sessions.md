@@ -184,6 +184,19 @@ Concurrent disposal calls await the same cleanup, including a session already di
 
 ## Resource limits and deadlines
 
+A new outbound dial gets one **15-second** `ConnectionTimeout` after multiaddress
+and DNS resolution finish. Callers sharing the same dial share its budget across
+parallel and fallback addresses, transport setup, and session initialization,
+including automatic Identify in the standard peer. Address resolution runs under its
+own deadline. Individual negotiation and initialization deadlines can end an address
+attempt sooner. Listener readiness, idle eviction, and keep-alive have separate timing.
+
+If the connection budget expires, `DialAsync` throws `TimeoutException` and cancels
+its address attempts. Caller cancellation ends that caller's wait with
+`OperationCanceledException`; attempts stop when the last waiter cancels. A successful
+dial cancels the remaining attempts and stops the timer. The established session
+continues under its own lifetime, and reusing it requires no new connection budget.
+
 The default stack bounds inbound TCP connections to **256 per local peer**, including
 connections still shutting down. At most **32** may come from one IPv4 source address or native IPv6 /64 prefix,
 across all of that peer's TCP listeners. Source ports do not create new allowances;
@@ -221,7 +234,8 @@ ServiceProvider provider = new ServiceCollection()
         inboundUpgradeTimeout: TimeSpan.FromSeconds(20),
         initializationTimeout: TimeSpan.FromSeconds(20),
         negotiationTimeout: TimeSpan.FromSeconds(15),
-        inboundTcpIdleTimeout: TimeSpan.FromSeconds(60)))
+        inboundTcpIdleTimeout: TimeSpan.FromSeconds(60),
+        connectionTimeout: TimeSpan.FromSeconds(25)))
     .BuildServiceProvider();
 ```
 
@@ -243,9 +257,12 @@ charged and joins protocol completion before returning from listener shutdown. A
 upgrade that ignores cancellation can therefore retain a TCP allowance and prevent
 the listener from finishing shutdown until that upgrade returns.
 
-Identify, Identify Push, Ping, relay, and enabled pubsub protocols each allow **512
-inbound streams total and 64 per remote peer**. All pubsub versions share one
-allowance. Totals span local peers sharing a builder's protocol registrations. Replace
+Identify, Identify Push, relay, and enabled pubsub protocols each allow **512 inbound
+streams total and 64 per remote peer**. Ping allows **512 in total and two per remote
+peer**, the number its own specification states. All pubsub versions share one
+allowance. Totals span local peers sharing a builder's protocol registrations, and so
+does the per-peer count, except where a limit sets `PerLocalPeer` as Ping's does: that
+one is counted for each local peer separately. Replace
 `Libp2pPeerFactoryBuilder.ProtocolLimits`, or register a `BuiltInProtocolLimits` instance
 in DI, to change individual allowances. Setting a family's allowance to `null`
 explicitly disables its cap. Application-added protocols remain uncapped unless

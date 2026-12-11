@@ -2,68 +2,51 @@
 // SPDX-License-Identifier: MIT
 
 using Libp2p.Protocols.Pubsub.E2eTests;
+using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
-using Nethermind.Libp2p.Protocols;
 using NUnit.Framework;
 
 namespace Libp2p.Protocols.PubsubPeerDiscovery.E2eTests;
 
 public class ReconnectionTests
 {
-
-#if DEBUG
-    [Test]
-    [Ignore("Flaky pubsub reconnection as listener; intermittently fails with connection refused after forced disconnect. Re-enable when stabilized.")]
-    public async Task Test_CanReconnect_AsListener()
+    [TestCase(0, TestName = "Test_CanReconnect_AsListener")]
+    [TestCase(1, TestName = "Test_CanReconnect_AsDialer")]
+    public async Task Test_CanReconnect(int disconnectingPeerIndex)
     {
-        string commonTopic = "test";
-
-        int totalCount = 2;
+        const string commonTopic = "test";
         await using PubsubE2eTestSetup test = new();
 
-        await test.AddPeersAsync(totalCount);
+        await test.AddPeersAsync(2);
         test.Subscribe(commonTopic);
-        foreach ((_, IPeerStore peerStore) in test.PeerStores.Skip(1))
+        test.PeerStores[1].Discover([.. test.Peers[0].ListenAddresses]);
+
+        await test.WaitForFullMeshAsync(commonTopic);
+
+        ILocalPeer peer = test.Peers[disconnectingPeerIndex];
+        ISession originalSession = peer.Sessions.Single();
+        TaskCompletionSource reconnected = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        peer.OnConnected += OnConnected;
+        try
         {
-            peerStore.Discover([.. test.Peers[0].ListenAddresses]);
+            await originalSession.DisconnectAsync();
+            await reconnected.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        }
+        finally
+        {
+            peer.OnConnected -= OnConnected;
         }
 
         await test.WaitForFullMeshAsync(commonTopic);
 
-        IpTcpProtocol.TriggerDisconnection(test.Peers[0].Identity.PeerId);
-
-        await test.WaitForBrokenMeshAsync(commonTopic);
-        TestContext.Out.WriteLine("Disconnected");
-
-        await test.WaitForFullMeshAsync(commonTopic);
-    }
-
-    [Test]
-    [Ignore("Flaky pubsub reconnection as dialer; intermittently fails with connection refused after forced disconnect. Re-enable when stabilized.")]
-    public async Task Test_CanReconnect_AsDialer()
-    {
-        string commonTopic = "test";
-
-        int totalCount = 2;
-        await using PubsubE2eTestSetup test = new();
-
-        await test.AddPeersAsync(totalCount);
-        test.Subscribe(commonTopic);
-        foreach ((_, IPeerStore peerStore) in test.PeerStores.Skip(1))
+        void OnConnected(ISession session)
         {
-            peerStore.Discover([.. test.Peers[0].ListenAddresses]);
+            if (!ReferenceEquals(session, originalSession) && session.RemotePeerId == originalSession.RemotePeerId)
+            {
+                reconnected.TrySetResult();
+            }
         }
-
-        await test.WaitForFullMeshAsync(commonTopic);
-
-        IpTcpProtocol.TriggerDisconnection(test.Peers[1].Identity.PeerId);
-
-        await test.WaitForBrokenMeshAsync(commonTopic);
-        TestContext.Out.WriteLine("Disconnected");
-
-        await test.WaitForFullMeshAsync(commonTopic);
     }
-#endif
 
     [Test]
     public async Task Test_CanTrace()

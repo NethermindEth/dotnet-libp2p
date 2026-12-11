@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using Nethermind.Libp2p.Core.Exceptions;
-using System.Buffers;
 
 namespace Nethermind.Libp2p.Core.Tests;
 
@@ -15,24 +14,24 @@ public class ReaderWriterTests
         bool isWritten = false;
         Task wrote = Task.Run(async () =>
         {
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1, 2, 3, 4]));
+            await readerWriter.WriteAsync(new byte[] { 1, 2, 3, 4 });
             isWritten = true;
         });
         await Task.Delay(100);
         Assert.That(isWritten, Is.False);
-        ReadOnlySequence<byte> chunk1 = await readerWriter.ReadAsync(1).OrThrow();
+        ReadOnlyMemory<byte> chunk1 = await readerWriter.ReadAsync(1).OrThrow();
         Assert.Multiple(() =>
         {
             Assert.That(chunk1.ToArray(), Is.EquivalentTo(new byte[] { 1 }));
             Assert.That(isWritten, Is.False);
         });
-        ReadOnlySequence<byte> chunk2 = await readerWriter.ReadAsync(2).OrThrow();
+        ReadOnlyMemory<byte> chunk2 = await readerWriter.ReadAsync(2).OrThrow();
         Assert.Multiple(() =>
         {
             Assert.That(chunk2.ToArray(), Is.EquivalentTo(new byte[] { 2, 3 }));
             Assert.That(isWritten, Is.False);
         });
-        ReadOnlySequence<byte> chunk3 = await readerWriter.ReadAsync(1).OrThrow();
+        ReadOnlyMemory<byte> chunk3 = await readerWriter.ReadAsync(1).OrThrow();
         Assert.That(chunk3.ToArray(), Is.EquivalentTo(new byte[] { 4 }));
         await wrote;
         Assert.That(isWritten, Is.True);
@@ -44,50 +43,41 @@ public class ReaderWriterTests
         Channel.ReaderWriter readerWriter = new();
         _ = Task.Run(async () =>
         {
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1]));
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([2]));
+            await readerWriter.WriteAsync(new byte[] { 1 });
+            await readerWriter.WriteAsync(new byte[] { 2 });
         });
-        ReadOnlySequence<byte> allTheData = await readerWriter.ReadAsync(2).OrThrow();
+        ReadOnlyMemory<byte> allTheData = await readerWriter.ReadAsync(2).OrThrow();
         Assert.That(allTheData.ToArray(), Is.EquivalentTo(new byte[] { 1, 2 }));
     }
 
     [Test]
-    public async Task WaitAllPreservesEverySegmentAcrossWrites()
+    public async Task WaitAllJoinsEveryWriteIntoOneRegion()
     {
         Channel.ReaderWriter readerWriter = new();
         Task<ReadResult> read = readerWriter.ReadAsync(3).AsTask();
-        Task<IOResult> firstWrite = readerWriter.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> firstWrite = readerWriter.WriteAsync(new byte[] { 1 }).AsTask();
+        Task<IOResult> secondWrite = readerWriter.WriteAsync(new byte[] { 2, 3 }).AsTask();
 
-        MemorySegment<byte> firstSegment = new(new byte[] { 2 });
-        MemorySegment<byte> lastSegment = firstSegment.Append(new byte[] { 3 });
-        Task<IOResult> secondWrite = readerWriter.WriteAsync(
-            new ReadOnlySequence<byte>(firstSegment, 0, lastSegment, 1)).AsTask();
-
-        ReadResult result = await read.WaitAsync(TimeSpan.FromSeconds(2));
-        Assert.Multiple(() =>
-        {
-            Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
-            Assert.That(result.Data.Length, Is.EqualTo(3));
-            Assert.That(result.Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
-        });
+        using ReadResult result = await read.WaitAsync(TimeSpan.FromSeconds(2));
+        Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
+        Assert.That(result.Length, Is.EqualTo(3));
+        Assert.That(result.Data.ToArray(), Is.EqualTo(new byte[] { 1, 2, 3 }));
         Assert.That(await firstWrite, Is.EqualTo(IOResult.Ok));
         Assert.That(await secondWrite, Is.EqualTo(IOResult.Ok));
     }
 
     [Test]
-    public async Task WaitAllPreservesSlicedSegmentsAcrossThreeWrites()
+    public async Task WaitAllJoinsSlicedWritesAcrossThreeWrites()
     {
         Channel.ReaderWriter readerWriter = new();
         Task<ReadResult> read = readerWriter.ReadAsync(4).AsTask();
-        Task<IOResult> firstWrite = readerWriter.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> firstWrite = readerWriter.WriteAsync(new byte[] { 1 }).AsTask();
 
-        MemorySegment<byte> firstSegment = new(new byte[] { 2, 3 });
-        MemorySegment<byte> lastSegment = firstSegment.Append(new byte[] { 4, 5 });
-        ReadOnlySequence<byte> middle = new ReadOnlySequence<byte>(firstSegment, 0, lastSegment, 2).Slice(1, 2);
+        ReadOnlyMemory<byte> middle = new byte[] { 2, 3, 4, 5 }.AsMemory(1, 2);
         Task<IOResult> middleWrite = readerWriter.WriteAsync(middle).AsTask();
-        Task<IOResult> lastWrite = readerWriter.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 6 })).AsTask();
+        Task<IOResult> lastWrite = readerWriter.WriteAsync(new byte[] { 6 }).AsTask();
 
-        ReadResult result = await read.WaitAsync(TimeSpan.FromSeconds(2));
+        using ReadResult result = await read.WaitAsync(TimeSpan.FromSeconds(2));
         Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(result.Data.ToArray(), Is.EqualTo(new byte[] { 1, 3, 4, 6 }));
         Assert.That(await firstWrite, Is.EqualTo(IOResult.Ok));
@@ -113,8 +103,8 @@ public class ReaderWriterTests
 
         Assert.That(await readerWriter.WriteEofAsync(cancellation.Token), Is.EqualTo(IOResult.Cancelled));
 
-        Task<IOResult> write = readerWriter.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
-        ReadResult read = await readerWriter.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+        Task<IOResult> write = readerWriter.WriteAsync(new byte[] { 1 }).AsTask();
+        using ReadResult read = await readerWriter.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
         Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 1 }));
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
     }
@@ -123,14 +113,14 @@ public class ReaderWriterTests
     public async Task Test_ChannelReads_SequentialChunks()
     {
         Channel.ReaderWriter readerWriter = new();
-        ValueTask<ReadOnlySequence<byte>> t1 = readerWriter.ReadAsync(2).OrThrow();
-        ValueTask<ReadOnlySequence<byte>> t2 = readerWriter.ReadAsync(2).OrThrow();
-        await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1]));
-        await readerWriter.WriteAsync(new ReadOnlySequence<byte>([2]));
-        await readerWriter.WriteAsync(new ReadOnlySequence<byte>([3]));
-        await readerWriter.WriteAsync(new ReadOnlySequence<byte>([4]));
-        ReadOnlySequence<byte> chunk1 = await t1;
-        ReadOnlySequence<byte> chunk2 = await t2;
+        ValueTask<ReadOnlyMemory<byte>> t1 = readerWriter.ReadAsync(2).OrThrow();
+        ValueTask<ReadOnlyMemory<byte>> t2 = readerWriter.ReadAsync(2).OrThrow();
+        await readerWriter.WriteAsync(new byte[] { 1 });
+        await readerWriter.WriteAsync(new byte[] { 2 });
+        await readerWriter.WriteAsync(new byte[] { 3 });
+        await readerWriter.WriteAsync(new byte[] { 4 });
+        ReadOnlyMemory<byte> chunk1 = await t1;
+        ReadOnlyMemory<byte> chunk2 = await t2;
         Assert.That(chunk1.ToArray(), Is.EquivalentTo(new byte[] { 1, 2 }));
         Assert.That(chunk2.ToArray(), Is.EquivalentTo(new byte[] { 3, 4 }));
     }
@@ -139,8 +129,8 @@ public class ReaderWriterTests
     public async Task Test_ChannelWrites_WhenReadIsRequested2()
     {
         Channel.ReaderWriter readerWriter = new();
-        _ = Task.Run(async () => await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1, 2])));
-        ReadOnlySequence<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.WaitAny).OrThrow();
+        _ = Task.Run(async () => await readerWriter.WriteAsync(new byte[] { 1, 2 }));
+        ReadOnlyMemory<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.WaitAny).OrThrow();
         Assert.That(res1.ToArray().Length, Is.EqualTo(2));
     }
 
@@ -148,7 +138,7 @@ public class ReaderWriterTests
     public async Task Test_ChannelReadsNothing_WhenItIsDoNotWaitAndEmpty()
     {
         Channel.ReaderWriter readerWriter = new();
-        ReadOnlySequence<byte> anyData = await readerWriter.ReadAsync(0, ReadBlockingMode.DoNotWait).OrThrow();
+        ReadOnlyMemory<byte> anyData = await readerWriter.ReadAsync(0, ReadBlockingMode.DoNotWait).OrThrow();
         Assert.That(anyData.ToArray(), Is.Empty);
         anyData = await readerWriter.ReadAsync(1, ReadBlockingMode.DoNotWait).OrThrow();
         Assert.That(anyData.ToArray(), Is.Empty);
@@ -160,7 +150,7 @@ public class ReaderWriterTests
     public async Task Test_ChannelWrites_WhenReadIsRequested3()
     {
         Channel.ReaderWriter readerWriter = new();
-        ReadOnlySequence<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.DoNotWait).OrThrow();
+        ReadOnlyMemory<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.DoNotWait).OrThrow();
         Assert.That(res1.ToArray().Length, Is.EqualTo(0));
     }
 
@@ -171,12 +161,12 @@ public class ReaderWriterTests
 
         _ = Task.Run(async () =>
         {
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1, 2, 3]));
+            await readerWriter.WriteAsync(new byte[] { 1, 2, 3 });
             await readerWriter.WriteEofAsync();
         });
 
         Assert.That(await readerWriter.CanReadAsync(), Is.EqualTo(IOResult.Ok));
-        ReadOnlySequence<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.WaitAll).OrThrow();
+        ReadOnlyMemory<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.WaitAll).OrThrow();
 
         Assert.ThrowsAsync<ChannelClosedException>(async () => await readerWriter.ReadAsync(3, ReadBlockingMode.WaitAny).OrThrow());
         Assert.That(await readerWriter.CanReadAsync(), Is.EqualTo(IOResult.Ended));
@@ -197,7 +187,7 @@ public class ReaderWriterTests
         await readerWriter.WriteEofAsync();
         Assert.That(await readerWriter.CanReadAsync(), Is.EqualTo(IOResult.Ended));
 
-        Assert.ThrowsAsync<ChannelClosedException>(async () => await readerWriter.WriteAsync(new ReadOnlySequence<byte>(toWrite)).OrThrow());
+        Assert.ThrowsAsync<ChannelClosedException>(async () => await readerWriter.WriteAsync(toWrite).OrThrow());
         Assert.That(await readerWriter.CanReadAsync(), Is.EqualTo(IOResult.Ended));
     }
 
@@ -208,11 +198,11 @@ public class ReaderWriterTests
 
         _ = Task.Run(async () =>
         {
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1, 2, 3]));
+            await readerWriter.WriteAsync(new byte[] { 1, 2, 3 });
             await readerWriter.WriteEofAsync();
         });
 
-        ReadOnlySequence<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.WaitAll).OrThrow();
+        ReadOnlyMemory<byte> res1 = await readerWriter.ReadAsync(3, ReadBlockingMode.WaitAll).OrThrow();
 
         Assert.That(res1, Has.Length.EqualTo(3));
 
@@ -233,7 +223,7 @@ public class ReaderWriterTests
 
         _ = Task.Run(async () =>
         {
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1, 2, 3]));
+            await readerWriter.WriteAsync(new byte[] { 1, 2, 3 });
             await readerWriter.WriteEofAsync();
         });
 
@@ -248,9 +238,9 @@ public class ReaderWriterTests
 
         _ = Task.Run(async () =>
         {
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([1]));
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([2, 3]));
-            await readerWriter.WriteAsync(new ReadOnlySequence<byte>([4]));
+            await readerWriter.WriteAsync(new byte[] { 1 });
+            await readerWriter.WriteAsync(new byte[] { 2, 3 });
+            await readerWriter.WriteAsync(new byte[] { 4 });
             await readerWriter.WriteEofAsync();
         });
 

@@ -160,6 +160,56 @@ public class InboundStreamLimitTests
         });
     }
 
+    /// <summary>
+    /// The case the opt-in exists for: one instance is shared by every local peer of a factory, so
+    /// counted per remote alone a remote talking to several of them spends one allowance over.
+    /// </summary>
+    [Test]
+    public void WithPerLocalPeerOneRemoteIsCountedAtEachLocalPeer()
+    {
+        InboundStreamLimit limit = new(maxConcurrent: 8, maxPerPeer: 1, perLocalPeer: true);
+        PeerId remote = TestPeers.PeerId(9);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(limit.TryAcquire(remote, out _, TestPeers.PeerId(1)), Is.True);
+            Assert.That(limit.TryAcquire(remote, out _, TestPeers.PeerId(2)), Is.True);
+            Assert.That(limit.TryAcquire(remote, out _, TestPeers.PeerId(3)), Is.True);
+            Assert.That(limit.TryAcquire(remote, out bool perPeerLimit, TestPeers.PeerId(1)), Is.False,
+                "The pair that already holds one is full.");
+            Assert.That(perPeerLimit, Is.True);
+        });
+    }
+
+    /// <summary>Without the opt-in the count spans local peers, which is the default bound.</summary>
+    [Test]
+    public void WithoutPerLocalPeerOneRemoteSpendsOneAllowanceAcrossThem()
+    {
+        InboundStreamLimit limit = new(maxConcurrent: 8, maxPerPeer: 1);
+        PeerId remote = TestPeers.PeerId(9);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(limit.TryAcquire(remote, out _, TestPeers.PeerId(1)), Is.True);
+            Assert.That(limit.TryAcquire(remote, out bool perPeerLimit, TestPeers.PeerId(2)), Is.False,
+                "A different local peer must not get a second allowance by default.");
+            Assert.That(perPeerLimit, Is.True);
+        });
+    }
+
+    /// <summary>A release that dropped the local half would strand the entry it took.</summary>
+    [Test]
+    public void APerLocalPeerReleaseReturnsTheAllowanceItTook()
+    {
+        InboundStreamLimit limit = new(maxConcurrent: 8, maxPerPeer: 1, perLocalPeer: true);
+        PeerId remote = TestPeers.PeerId(9), local = TestPeers.PeerId(1);
+        Assert.That(limit.TryAcquire(remote, out _, local), Is.True);
+
+        limit.Release(remote, local);
+
+        Assert.That(limit.TryAcquire(remote, out _, local), Is.True, "The pair is free again.");
+    }
+
     [Test]
     public void WithoutAPerPeerCapOnePeerMayUseTheTotal()
     {
@@ -208,7 +258,7 @@ public class InboundStreamLimitTests
         Assert.Multiple(() =>
         {
             Assert.That(limit.InFlight, Is.Zero);
-            var peers = (Dictionary<PeerId, int>)typeof(InboundStreamLimit).GetField("_perPeer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(limit)!;
+            var peers = (Dictionary<(PeerId? Local, PeerId Remote), int>)typeof(InboundStreamLimit).GetField("_perPeer", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(limit)!;
             Assert.That(peers, Is.Empty, "Finished peers must not leave retained dictionary entries.");
             Assert.That(limit.TryAcquire(TestPeers.PeerId(1), out _), Is.True, "A peer that finished may come back.");
         });

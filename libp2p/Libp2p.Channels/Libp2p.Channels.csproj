@@ -2,6 +2,8 @@
 
   <PropertyGroup>
     <OutputType>Library</OutputType>
+    <AssemblyName>Nethermind.$(MSBuildProjectName)</AssemblyName>
+    <RootNamespace>Nethermind.$(MSBuildProjectName.Replace(" ", "_"))</RootNamespace>
     <Description>Asynchronous byte channels with reference-counted buffer ownership</Description>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>

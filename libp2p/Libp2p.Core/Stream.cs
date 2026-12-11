@@ -1,8 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
-
 namespace Nethermind.Libp2p.Core;
 
 public class ChannelStream : Stream
@@ -79,7 +77,7 @@ public class ChannelStream : Stream
         if (buffer.IsEmpty) return 0;
         if (!_canRead) return 0;
 
-        ValueTask<ReadResult> read = _chan.ReadOwnedAsync(buffer.Length, ReadBlockingMode.WaitAny);
+        ValueTask<ReadResult> read = _chan.ReadAsync(buffer.Length, ReadBlockingMode.WaitAny);
         // A pending ValueTask source does not block in GetResult; convert it once to a Task.
         using ReadResult result = read.IsCompleted ? read.GetAwaiter().GetResult() : read.AsTask().GetAwaiter().GetResult();
         if (result.Result != IOResult.Ok)
@@ -92,8 +90,8 @@ public class ChannelStream : Stream
             return 0;
         }
 
-        result.Data.CopyTo(buffer);
-        return (int)result.Data.Length;
+        result.Span.CopyTo(buffer);
+        return result.Length;
     }
 
     public override void Write(byte[] buffer, int offset, int count)
@@ -104,7 +102,7 @@ public class ChannelStream : Stream
         ThrowIfDisposed();
         if (source.IsEmpty) return;
 
-        ValueTask<IOResult> write = _chan.WriteAsync(new ReadOnlySequence<byte>(source.ToArray()));
+        ValueTask<IOResult> write = _chan.WriteAsync(source.ToArray());
         IOResult result = write.IsCompleted ? write.GetAwaiter().GetResult() : write.AsTask().GetAwaiter().GetResult();
         if (result != IOResult.Ok)
         {
@@ -143,9 +141,9 @@ public class ChannelStream : Stream
 
     private async ValueTask WriteAsyncCore(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken)
     {
-        // Channel writes complete when the reader takes the sequence, before it finishes using it.
+        // Channel writes complete when the reader takes the bytes, before it finishes using them.
         // Keep the bytes stable if the stream caller reuses its buffer after this write completes.
-        IOResult result = await _chan.WriteAsync(new ReadOnlySequence<byte>(buffer.ToArray()), cancellationToken).ConfigureAwait(false);
+        IOResult result = await _chan.WriteAsync(buffer.ToArray(), cancellationToken).ConfigureAwait(false);
         if (result == IOResult.Cancelled)
         {
             throw CreateOperationCanceledException(cancellationToken);
@@ -197,7 +195,7 @@ public class ChannelStream : Stream
     {
         if (!_canRead) return 0;
 
-        using ReadResult result = await _chan.ReadOwnedAsync(buffer.Length, ReadBlockingMode.WaitAny, cancellationToken).ConfigureAwait(false);
+        using ReadResult result = await _chan.ReadAsync(buffer.Length, ReadBlockingMode.WaitAny, cancellationToken).ConfigureAwait(false);
         if (result.Result == IOResult.Cancelled)
         {
             throw CreateOperationCanceledException(cancellationToken);
@@ -213,8 +211,8 @@ public class ChannelStream : Stream
             return 0;
         }
 
-        result.Data.CopyTo(buffer.Span);
-        return (int)result.Data.Length;
+        result.Span.CopyTo(buffer.Span);
+        return result.Length;
     }
 
     private static OperationCanceledException CreateOperationCanceledException(CancellationToken cancellationToken)
