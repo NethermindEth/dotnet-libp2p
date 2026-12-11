@@ -195,6 +195,26 @@ public class AutoTlsReachabilityTests
         Assert.That(harness.Acme.Attempts, Is.Zero);
     }
 
+/// <summary>
+    /// A listener with nothing for the broker to dial reports that it has no probe, not that the node
+    /// has none. Replacing the addresses with its empty list would erase what another listener found.
+    /// </summary>
+    [Test]
+    public async Task AnEmptyProbeListDoesNotErodeWhatAnotherListenerSupplied()
+    {
+        GateStub gate = new(reachable: true);
+        await using Harness harness = new(gate);
+        Identity identity = TestPeers.Identity(13);
+
+        harness.Manager.Configure(identity, [Announced]);
+        harness.Manager.Configure(identity, []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { Announced }),
+            "the second caller's empty list replaced the probe another listener supplied");
+    }
+
     private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
     {
         public TaskCompletionSource Consulted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

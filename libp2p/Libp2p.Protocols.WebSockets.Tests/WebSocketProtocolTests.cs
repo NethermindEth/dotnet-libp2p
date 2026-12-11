@@ -213,12 +213,69 @@ public class WebSocketProtocolTests
         public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses) =>
             Probes = announcedAddresses;
 
+        internal static X509Certificate2 SelfSignedFor() => SelfSigned();
+
         private static X509Certificate2 SelfSigned()
         {
             using System.Security.Cryptography.ECDsa key = System.Security.Cryptography.ECDsa.Create();
             CertificateRequest request = new(
                 "CN=*.libp2p.direct", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
             return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90));
+        }
+    }
+
+/// <summary>
+    /// An endpoint the forge cannot name -- a hostname the operator configured, or loopback -- still
+    /// needs its provider initialized, because the identity is what lets the provider find a
+    /// certificate it already holds. Skipping that leaves the listener waiting for a certificate that
+    /// cannot arrive, and since it publishes nothing until one does, it never advertises at all.
+    /// </summary>
+    [Test]
+    public async Task AnEndpointTheForgeCannotNameStillInitializesItsProvider()
+    {
+        Multiaddress configured = Multiaddress.Decode("/dns4/example.com/tcp/443/wss");
+        CacheOnConfigureProvider provider = new();
+
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider>(provider)
+            .Configure<AutoTlsOptions>(options => options.AnnouncedAddresses = [configured])
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+
+        IPeerFactory peerFactory = services.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer listener = peerFactory.Create();
+        await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
+            .WaitAsync(TimeSpan.FromSeconds(30));
+
+        await WaitUntil(() => listener.ListenAddresses.Count > 0);
+
+        Assert.That(provider.ConfiguredIdentity, Is.Not.Null, "the provider was never given the identity");
+        Assert.That(listener.ListenAddresses.Select(a => a.ToString()),
+            Is.EqualTo(new[] { configured.ToString() }), "nothing was advertised for the endpoint");
+    }
+
+    /// <summary>A provider that finds its certificate only once it knows which peer it is for.</summary>
+    private sealed class CacheOnConfigureProvider : ITlsCertificateProvider
+    {
+        private readonly TaskCompletionSource<X509Certificate2> _found =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private X509Certificate2? _current;
+
+        public Identity? ConfiguredIdentity { get; private set; }
+        public IReadOnlyList<Multiaddress>? Probes { get; private set; }
+        public X509Certificate2? Current => _current;
+        public event Action<X509Certificate2>? CertificateChanged;
+
+        public Task<X509Certificate2> WaitForCertificateAsync(CancellationToken ct) => _found.Task.WaitAsync(ct);
+
+        public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses)
+        {
+            ConfiguredIdentity = identity;
+            Probes = announcedAddresses;
+            // What the real manager does once it can name its store: publish what it already had.
+            _current = ImmediateProvider.SelfSignedFor();
+            _found.TrySetResult(_current);
+            CertificateChanged?.Invoke(_current);
         }
     }
 

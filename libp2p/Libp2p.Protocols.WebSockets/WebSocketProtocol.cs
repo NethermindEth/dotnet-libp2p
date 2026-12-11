@@ -193,19 +193,19 @@ public sealed class WebSocketProtocol(
         Multiaddress endpoint = AnnouncedWssEndpoint(options.AnnouncedAddresses) ?? listenAddr;
 
         Multiaddress? named = AutoTlsDomain.TryGetForgeAddress(endpoint, identity.PeerId, options.ForgeDomain);
+        IReadOnlyList<Multiaddress> probeAddresses = [];
         if (named is null)
         {
-            // Not an address the forge names, so the endpoint is published as it stands -- but still
-            // only once a certificate exists, since until then it refuses every dial. A dialer can
-            // reach it with a certificate of its own trust.
+            // Not an address the forge names -- a hostname the operator configured, or loopback -- so
+            // there is no issuance to ask for and no probe to find. The endpoint is published as it
+            // stands, once a certificate exists, since until then it refuses every dial.
             _logger?.LogDebug(
                 "WebSocket endpoint {Endpoint} is not an address the forge names; publishing it as it stands",
                 endpoint);
         }
         else
         {
-            IReadOnlyList<Multiaddress> probeAddresses =
-                await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
+            probeAddresses = await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
 
             if (probeAddresses.Count is 0)
             {
@@ -216,12 +216,13 @@ public sealed class WebSocketProtocol(
                     + "AutoTlsOptions.AnnouncedAddresses.",
                     endpoint);
             }
-
-            // Configured even with nothing to probe, because the identity is what lets the provider
-            // read its store: a node that obtained a certificate before and restarts with no address
-            // to offer should still serve the one it holds, rather than nothing.
-            certificateProvider!.Configure(identity, probeAddresses);
         }
+
+        // Configured on every path, with or without probes, because the identity is what lets the
+        // provider name its store: a node that obtained a certificate before and restarts should
+        // serve the one it holds rather than wait for an issuance it is not going to ask for. An
+        // empty list leaves whatever another listener supplied in place.
+        certificateProvider!.Configure(identity, probeAddresses);
 
         onIssued(certificateProvider!.Current ?? await certificateProvider.WaitForCertificateAsync(token));
 

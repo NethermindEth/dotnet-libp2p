@@ -69,7 +69,13 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         ArgumentNullException.ThrowIfNull(announcedAddresses);
 
         _identity = identity;
-        _addresses = announcedAddresses;
+
+        // Keeping what another caller supplied: a listener with nothing to offer is reporting that it
+        // has no probe, not that the node has none.
+        if (announcedAddresses.Count > 0)
+        {
+            _addresses = announcedAddresses;
+        }
 
         // If the loop is already running and we just got addresses for the first time, it'll pick them up.
         // The loop wakes on its CTS when not started yet; nothing to signal here.
