@@ -195,7 +195,7 @@ public class AutoTlsReachabilityTests
         Assert.That(harness.Acme.Attempts, Is.Zero);
     }
 
-/// <summary>
+    /// <summary>
     /// A listener with nothing for the broker to dial reports that it has no probe, not that the node
     /// has none. Replacing the addresses with its empty list would erase what another listener found.
     /// </summary>

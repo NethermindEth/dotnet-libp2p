@@ -187,7 +187,7 @@ public class WebSocketProtocolTests
     /// dial, so no certificate is requested rather than one requested and refused.
     /// </summary>
     [Test]
-    public async Task NothingTheBrokerCanDialAsksForNoCertificate()
+    public async Task NothingTheBrokerCanDialOffersNoProbe()
     {
         ImmediateProvider provider = new();
         await using ServiceProvider services = new ServiceCollection()
@@ -202,8 +202,18 @@ public class WebSocketProtocolTests
         await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
             .WaitAsync(TimeSpan.FromSeconds(30));
 
-        await WaitUntil(() => false, attempts: 15);
-        Assert.That(provider.Probes, Is.Null, "a certificate was requested with nothing to dial");
+        // Waiting for probe selection to finish rather than sampling before it starts: it polls for
+        // ten seconds, so an earlier assertion only ever observes the phase before Configure.
+        await WaitUntil(() => provider.Probes is not null, attempts: 200);
+
+        Assert.That(provider.Probes, Is.Not.Null, "probe selection never completed");
+        Assert.That(provider.Probes, Is.Empty,
+            "the endpoint being certified was offered to the broker as its own probe");
+
+        // The identity still arrives, so a certificate already held can be served; with no probe
+        // there is simply nothing to issue against. AutoTls covers that the manager does not ask:
+        // see NoAddressAndNoCacheAsksForNothing and ACachedCertificateIsServedWithNoAddressToProbe.
+        Assert.That(provider.ConfiguredIdentity, Is.EqualTo(listener.Identity));
     }
 
     private static async Task WaitUntil(Func<bool> condition, int attempts = 100)
@@ -223,6 +233,7 @@ public class WebSocketProtocolTests
 
         /// <summary>What the broker was asked to dial, or null if it was never asked.</summary>
         public IReadOnlyList<Multiaddress>? Probes { get; private set; }
+        public Identity? ConfiguredIdentity { get; private set; }
 
         public Task<X509Certificate2> WaitForCertificateAsync(CancellationToken ct)
         {
@@ -230,8 +241,11 @@ public class WebSocketProtocolTests
             return Task.FromResult(Current);
         }
 
-        public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses) =>
+        public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses)
+        {
+            ConfiguredIdentity = identity;
             Probes = announcedAddresses;
+        }
 
         internal static X509Certificate2 SelfSignedFor() => SelfSigned();
 
@@ -244,7 +258,7 @@ public class WebSocketProtocolTests
         }
     }
 
-/// <summary>
+    /// <summary>
     /// An endpoint the forge cannot name -- a hostname the operator configured, or loopback -- still
     /// needs its provider initialized, because the identity is what lets the provider find a
     /// certificate it already holds. Skipping that leaves the listener waiting for a certificate that
