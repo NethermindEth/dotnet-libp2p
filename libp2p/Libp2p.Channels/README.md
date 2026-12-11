@@ -48,10 +48,11 @@ using ReadResult read = await incoming.ReadAsync(length, token: token);
 await read.WriteToAsync(outgoing, token).OrThrow();
 ```
 
-`ReadAllAsync` keeps the current result alive for its iteration and disposes it when the
-enumerator advances or is disposed. Use `WriteToAsync` to forward either borrowed or
-pooled bytes. The destination takes its own lease on pooled data before the call returns.
-Use `ToSlice()` when you need to keep a pooled read beyond its iteration.
+`ReadAllAsync` owns the current result for each `await foreach` iteration. Leave disposal
+to the enumerator, which releases the result when it advances or the loop exits. Use
+`ToSlice()` to retain pooled data beyond the iteration. Use `WriteToAsync` to forward
+borrowed or pooled bytes. The destination takes its own lease on pooled data before
+the call returns.
 
 `WriteAsync(ReadOnlyMemory<byte>)` publishes borrowed bytes without copying them. Their
 storage must stay unchanged after the write completes, because a reader can still hold
