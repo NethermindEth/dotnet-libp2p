@@ -8,7 +8,6 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.Utils;
 using Nethermind.Libp2p.Protocols.Quic;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Quic;
@@ -83,7 +82,7 @@ public class QuicProtocol(ILoggerFactory? loggerFactory = null) : ITransportProt
 
         context.ListenerReady(localAddr);
 
-        _logger?.ReadyToHandleConnections();
+        _logger?.LogDebug("Ready to handle connections");
 
         while (!token.IsCancellationRequested)
         {
@@ -198,7 +197,7 @@ public class QuicProtocol(ILoggerFactory? loggerFactory = null) : ITransportProt
         }
 
         await using QuicConnection connected = connection;
-        _logger?.Connected(connection.LocalEndPoint, connection.RemoteEndPoint);
+        _logger?.LogDebug("Connected {localEndPoint} --> {remoteEndPoint}", connection.LocalEndPoint, connection.RemoteEndPoint);
         using INewConnectionContext connectionContext = context.CreateConnection();
 
         await ProcessStreams(connectionContext, connection, token);
@@ -377,10 +376,9 @@ public class QuicProtocol(ILoggerFactory? loggerFactory = null) : ITransportProt
         {
             try
             {
-                await foreach (ReadResult read in upChannel.ReadAllOwnedAsync(pumpCancellation.Token))
+                await foreach (ReadResult read in upChannel.ReadAllAsync(pumpCancellation.Token))
                 {
-                    ReadOnlySequence<byte> data = read.Data;
-                    await stream.WriteAsync(data.IsSingleSegment ? data.First : data.ToArray(), pumpCancellation.Token);
+                    await stream.WriteAsync(read.Data, pumpCancellation.Token);
                 }
                 stream.CompleteWrites();
             }

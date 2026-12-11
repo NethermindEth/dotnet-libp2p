@@ -4,7 +4,7 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
 
-namespace Nethermind.Channels.Tests;
+namespace Nethermind.Libp2p.Channels.Tests;
 
 public class WriterPumpTests
 {
@@ -34,20 +34,14 @@ public class WriterPumpTests
             Assert.That(pumped, Is.EqualTo(IOResult.Ok));
             Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
             Assert.That(read.IsOwned, Is.True);
-            Assert.That(read.Sequence.ToArray(), Is.EqualTo(expected));
-            HashSet<byte[]> backing = new(ReferenceEqualityComparer.Instance);
-            foreach (ReadOnlyMemory<byte> memory in read.Sequence)
-            {
-                Assert.That(MemoryMarshal.TryGetArray(memory, out ArraySegment<byte> segment), Is.True);
-                backing.Add(segment.Array!);
-            }
+            Assert.That(read.ToArray(), Is.EqualTo(expected));
+            Assert.That(MemoryMarshal.TryGetArray(read.Data, out ArraySegment<byte> backing), Is.True);
             int maximumBlocks = (length + capacity - 1) / capacity;
-            Assert.That(backing.Count, Is.LessThanOrEqualTo(maximumBlocks));
             Assert.That(pool.Rentals.Count, Is.LessThanOrEqualTo(maximumBlocks + 1),
                 "Receiving must not rent a whole buffer per fragment, including while WaitAll accumulates.");
             foreach (TrackingPool.Rental rental in pool.Rentals)
             {
-                Assert.That(rental.ReturnCount, Is.EqualTo(backing.Contains(rental.Buffer) ? 0 : 1));
+                Assert.That(rental.ReturnCount, Is.EqualTo(ReferenceEquals(rental.Buffer, backing.Array) ? 0 : 1));
             }
             read.Dispose();
             pool.AssertReturned();
@@ -79,7 +73,7 @@ public class WriterPumpTests
             {
                 ReadResult read = await channel.Reverse.ReadAsync(2, token: deadline.Token);
                 await writer.WaitForWriteAsync(deadline.Token);
-                Assert.That(read.Sequence.ToArray(), Is.EqualTo(new byte[] { (byte)i, (byte)i }));
+                Assert.That(read.ToArray(), Is.EqualTo(new byte[] { (byte)i, (byte)i }));
                 read.Dispose();
                 writer.Continue();
             }
@@ -87,9 +81,9 @@ public class WriterPumpTests
             Assert.That(pool.Rentals, Has.Count.EqualTo(1));
             pool.AssertReturned();
             // Source EOF leaves transport half-close decisions to the caller.
-            Task<IOResult> next = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 42 }), deadline.Token).AsTask();
+            Task<IOResult> next = channel.WriteAsync(new byte[] { 42 }, deadline.Token).AsTask();
             using ReadResult subsequent = await channel.Reverse.ReadAsync(1, token: deadline.Token);
-            Assert.That(subsequent.Sequence.ToArray(), Is.EqualTo(new byte[] { 42 }));
+            Assert.That(subsequent.ToArray(), Is.EqualTo(new byte[] { 42 }));
             Assert.That(await next, Is.EqualTo(IOResult.Ok));
         }
         finally
@@ -122,19 +116,19 @@ public class WriterPumpTests
             writer.Continue();
             ReadResult tail = await channel.Reverse.ReadAsync(7, token: deadline.Token);
             await writer.WaitForWriteAsync(deadline.Token);
-            Assert.That(tail.Sequence.ToArray(), Is.EqualTo(Enumerable.Repeat((byte)22, 7)));
+            Assert.That(tail.ToArray(), Is.EqualTo(Enumerable.Repeat((byte)22, 7)));
             tail.Dispose();
             writer.Continue();
             ReadResult later = await channel.Reverse.ReadAsync(8, token: deadline.Token);
             await writer.WaitForWriteAsync(deadline.Token);
-            Assert.That(later.Sequence.ToArray(), Is.EqualTo(Enumerable.Repeat((byte)33, 8)));
+            Assert.That(later.ToArray(), Is.EqualTo(Enumerable.Repeat((byte)33, 8)));
             later.Dispose();
             writer.Continue();
             Assert.That(await pumping, Is.EqualTo(IOResult.Ok));
             Assert.That(pool.Rentals, Has.Count.EqualTo(2));
             Assert.That(pool.Rentals[0].ReturnCount, Is.Zero);
             Assert.That(pool.Rentals[1].ReturnCount, Is.EqualTo(1));
-            Assert.That(retained.Sequence.ToArray(), Is.EqualTo(new byte[] { 11 }));
+            Assert.That(retained.ToArray(), Is.EqualTo(new byte[] { 11 }));
             retained.Dispose();
             pool.AssertReturned();
         }
@@ -172,7 +166,7 @@ public class WriterPumpTests
             Assert.That(pool.Rentals.Single().ReturnCount, Is.Zero);
             using ReadResult forwarded = await destination.Reverse.ReadAsync(4, token: deadline.Token);
             Assert.That(await writing, Is.EqualTo(IOResult.Ok));
-            Assert.That(forwarded.Sequence.ToArray(), Is.EqualTo(expected));
+            Assert.That(forwarded.ToArray(), Is.EqualTo(expected));
             forwarded.Dispose();
             pool.AssertReturned();
         }
@@ -218,7 +212,7 @@ public class WriterPumpTests
             else Assert.That(Assert.ThrowsAsync<IOException>(async () => await pumping.WaitAsync(deadline.Token)), Is.SameAs(failure));
             Assert.That(calls, Is.EqualTo(2));
             Assert.That(pool.Rentals.Single().ReturnCount, Is.Zero);
-            Assert.That(read.Sequence.ToArray(), Is.EqualTo(new byte[] { 42 }));
+            Assert.That(read.ToArray(), Is.EqualTo(new byte[] { 42 }));
             read.Dispose();
             pool.AssertReturned();
         }
@@ -355,7 +349,7 @@ public class WriterPumpTests
             return result;
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => writer.WriteAsync(bytes, token);
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => writer.WriteAsync(bytes, token);
         public ValueTask<IOResult> WriteAsync(PooledBuffer.Slice slice, CancellationToken token = default) => writer.WriteAsync(slice, token);
         public ValueTask<IOResult> WriteAsync(ReadOnlySpan<PooledBuffer.Slice> slices, CancellationToken token = default) => writer.WriteAsync(slices, token);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => throw new AssertionException("The pump must not send EOF.");
@@ -371,7 +365,7 @@ public class WriterPumpTests
             if (Failure is not null) throw Failure;
             return ValueTask.FromResult(result);
         }
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => throw new AssertionException("The pump must publish an owned buffer.");
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => throw new AssertionException("The pump must publish an owned buffer.");
         public ValueTask<IOResult> WriteAsync(PooledBuffer.Slice slice, CancellationToken token = default) => throw new AssertionException("The pump must publish an owned buffer.");
         public ValueTask<IOResult> WriteAsync(ReadOnlySpan<PooledBuffer.Slice> slices, CancellationToken token = default) => throw new AssertionException("The pump must publish an owned buffer.");
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => throw new AssertionException("The pump must not send EOF.");

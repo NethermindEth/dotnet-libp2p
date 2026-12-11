@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Text;
 using Nethermind.Libp2p.Core.Exceptions;
 
@@ -75,7 +74,7 @@ public class ReaderTests
         async Task WriteFragments()
         {
             foreach (byte value in new byte[] { 0xff, 0xff, 0xff, 0xff, 0x07 })
-                await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new[] { value })).OrThrow();
+                await channel.Reverse.WriteAsync(new[] { value }).OrThrow();
         }
     }
 
@@ -86,7 +85,7 @@ public class ReaderTests
         Task<int> read = channel.Reader.ReadVarintAsync();
         try
         {
-            await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0x80 }));
+            await channel.Reverse.WriteAsync(new byte[] { 0x80 });
             await channel.Reverse.WriteEofAsync();
             Assert.ThrowsAsync<ChannelClosedException>(async () => await read.WaitAsync(TimeSpan.FromSeconds(2)));
         }
@@ -182,9 +181,9 @@ public class ReaderTests
 
         async Task WriteFragments()
         {
-            await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0x03, 0xc3 })).OrThrow();
-            await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0xa9 })).OrThrow();
-            await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0x0a, 0x02, 0x78, 0x0a })).OrThrow();
+            await channel.Reverse.WriteAsync(new byte[] { 0x03, 0xc3 }).OrThrow();
+            await channel.Reverse.WriteAsync(new byte[] { 0xa9 }).OrThrow();
+            await channel.Reverse.WriteAsync(new byte[] { 0x0a, 0x02, 0x78, 0x0a }).OrThrow();
         }
     }
 
@@ -246,7 +245,7 @@ public class ReaderTests
             Tokens.Add(token);
             token.ThrowIfCancellationRequested();
             if (length > bytes.Length - _offset) return ValueTask.FromResult(ReadResult.Ended);
-            ReadOnlySequence<byte> data = new(bytes.AsMemory(_offset, length));
+            ReadOnlyMemory<byte> data = bytes.AsMemory(_offset, length);
             _offset += length;
             return ValueTask.FromResult(new ReadResult { Result = IOResult.Ok, Data = data });
         }

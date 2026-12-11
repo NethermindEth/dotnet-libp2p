@@ -27,22 +27,36 @@ namespace Nethermind.Libp2p.Core;
 public sealed class InboundStreamLimit
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<PeerId, int> _perPeer = [];
+    /// <summary>
+    /// Counted per remote peer, or per local and remote pair when <see cref="PerLocalPeer"/> is set.
+    /// A null local half means the count spans every local peer sharing this instance.
+    /// </summary>
+    private readonly Dictionary<(PeerId? Local, PeerId Remote), int> _perPeer = [];
     private int _inFlight;
 
     /// <param name="maxConcurrent">Streams allowed at once across every peer.</param>
     /// <param name="maxPerPeer">Streams allowed at once from one peer, or 0 for no per-peer cap.</param>
-    public InboundStreamLimit(int maxConcurrent, int maxPerPeer = 0)
+    /// <param name="perLocalPeer">
+    /// Counts the per-peer allowance for each local peer separately. Off by default, so one remote
+    /// costs a factory <paramref name="maxPerPeer"/> in total however many local peers it talks to.
+    /// A protocol whose own specification states a number per peer needs this on, because otherwise
+    /// a remote holding one stream at each of several local peers spends that one allowance over.
+    /// </param>
+    public InboundStreamLimit(int maxConcurrent, int maxPerPeer = 0, bool perLocalPeer = false)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxConcurrent);
         ArgumentOutOfRangeException.ThrowIfNegative(maxPerPeer);
         MaxConcurrent = maxConcurrent;
         MaxPerPeer = maxPerPeer;
+        PerLocalPeer = perLocalPeer;
     }
 
     public int MaxConcurrent { get; }
 
     public int MaxPerPeer { get; }
+
+    /// <summary>Whether the per-peer allowance is counted for each local peer separately.</summary>
+    public bool PerLocalPeer { get; }
 
     /// <summary>Streams currently counted against this limit.</summary>
     public int InFlight { get { lock (_lock) { return _inFlight; } } }
@@ -52,7 +66,11 @@ public sealed class InboundStreamLimit
     /// stream whose peer is not yet identified counts against the total only, since there is no
     /// identity to attribute it to.
     /// </summary>
-    internal bool TryAcquire(PeerId? peer, out bool perPeerLimit)
+    /// <param name="local">
+    /// The local peer the stream arrived at. Required when <see cref="PerLocalPeer"/> is set, and
+    /// the same value must be given back to <see cref="Release"/>, or the entry never clears.
+    /// </param>
+    internal bool TryAcquire(PeerId? peer, out bool perPeerLimit, PeerId? local = null)
     {
         perPeerLimit = false;
         lock (_lock)
@@ -64,14 +82,15 @@ public sealed class InboundStreamLimit
 
             if (peer is not null && MaxPerPeer != 0)
             {
-                _perPeer.TryGetValue(peer, out int forPeer);
+                (PeerId? Local, PeerId Remote) key = (PerLocalPeer ? local : null, peer);
+                _perPeer.TryGetValue(key, out int forPeer);
                 if (forPeer >= MaxPerPeer)
                 {
                     perPeerLimit = true;
                     return false;
                 }
 
-                _perPeer[peer] = forPeer + 1;
+                _perPeer[key] = forPeer + 1;
             }
 
             _inFlight++;
@@ -80,7 +99,8 @@ public sealed class InboundStreamLimit
     }
 
     /// <summary>Gives back an allowance taken by <see cref="TryAcquire"/>.</summary>
-    internal void Release(PeerId? peer)
+    /// <param name="local">The same local peer given to <see cref="TryAcquire"/>.</param>
+    internal void Release(PeerId? peer, PeerId? local = null)
     {
         lock (_lock)
         {
@@ -91,13 +111,14 @@ public sealed class InboundStreamLimit
                 return;
             }
 
-            if (_perPeer.TryGetValue(peer, out int forPeer) && --forPeer == 0)
+            (PeerId? Local, PeerId Remote) key = (PerLocalPeer ? local : null, peer);
+            if (_perPeer.TryGetValue(key, out int forPeer) && --forPeer == 0)
             {
-                _perPeer.Remove(peer);
+                _perPeer.Remove(key);
             }
             else if (forPeer > 0)
             {
-                _perPeer[peer] = forPeer;
+                _perPeer[key] = forPeer;
             }
         }
     }

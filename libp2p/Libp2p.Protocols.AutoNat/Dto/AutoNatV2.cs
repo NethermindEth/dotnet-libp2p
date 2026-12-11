@@ -68,9 +68,11 @@ namespace Nethermind.Libp2p.Protocols.AutoNat.Dto {
   #endregion
 
   #region Messages
-  /// <summary>
-  /// https://github.com/libp2p/specs/blob/master/autonat/autonat-v2.md#rpc-messages
-  /// </summary>
+  /**
+   * <summary>
+   *  https://github.com/libp2p/specs/blob/master/autonat/autonat-v2.md#rpc-messages
+   * </summary>
+   */
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class Message : pb::IMessage<Message>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE

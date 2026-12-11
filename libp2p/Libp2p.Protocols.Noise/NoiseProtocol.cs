@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols.Noise.Dto;
-using PooledBuffer = Nethermind.Channels.PooledBuffer;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 using PublicKey = Nethermind.Libp2p.Core.Dto.PublicKey;
 
 namespace Nethermind.Libp2p.Protocols;
@@ -221,7 +221,7 @@ public class NoiseProtocol : IConnectionProtocol
         _logger?.LogDebug("Closed");
     }
 
-    private static (ReadOnlySequence<byte> Frame, Transport? Transport) EncodeHandshakeMessage(HandshakeState handshake,
+    private static (ReadOnlyMemory<byte> Frame, Transport? Transport) EncodeHandshakeMessage(HandshakeState handshake,
         ReadOnlySpan<byte> payload)
     {
         byte[] scratch = ArrayPool<byte>.Shared.Rent(Protocol.MaxMessageLength);
@@ -232,7 +232,7 @@ public class NoiseProtocol : IConnectionProtocol
             byte[] frame = new byte[2 + message.BytesWritten];
             BinaryPrimitives.WriteUInt16BigEndian(frame, checked((ushort)message.BytesWritten));
             scratch.AsSpan(0, message.BytesWritten).CopyTo(frame.AsSpan(2));
-            return (new ReadOnlySequence<byte>(frame), message.Transport);
+            return (frame, message.Transport);
         }
         finally
         {
@@ -244,39 +244,33 @@ public class NoiseProtocol : IConnectionProtocol
         IReader reader, HandshakeState handshake, CancellationToken token)
     {
         int length;
-        using (ReadResult prefix = await reader.ReadOwnedAsync(2, token: token))
+        using (ReadResult prefix = await reader.ReadAsync(2, token: token))
         {
-            length = ReadLengthBytes(prefix.OrThrow());
+            length = ReadLengthBytes(prefix.OrThrow().Span);
         }
-        using ReadResult message = await reader.ReadOwnedAsync(length, token: token);
-        ReadOnlySpan<byte> ciphertext = AsSpan(message.OrThrow());
+        using ReadResult message = await reader.ReadAsync(length, token: token);
+        ReadOnlySpan<byte> ciphertext = message.OrThrow().Span;
         byte[] payload = new byte[ciphertext.Length];
         var decoded = handshake.ReadMessage(ciphertext, payload);
         return (payload.AsMemory(0, decoded.BytesRead), decoded.Transport);
     }
 
-    private static ReadOnlySpan<byte> AsSpan(ReadOnlySequence<byte> data)
-        => data.IsSingleSegment ? data.FirstSpan : data.ToArray();
-
     private static ValueTask<IOResult> WriteTransportMessageAsync(Transport transport, IWriter writer,
-        ReadOnlySequence<byte> data, CancellationToken token)
+        ReadOnlyMemory<byte> data, CancellationToken token)
     {
-        int capacity = checked(2 + TagSize + (int)data.Length);
+        int capacity = checked(2 + TagSize + data.Length);
         using PooledBuffer? pooled = data.Length >= MinimumPooledPlaintextSize ? PooledBuffer.Rent(capacity) : null;
         Memory<byte> frame = pooled is null ? new byte[capacity] : pooled.Memory;
-        int bytesWritten = transport.WriteMessage(AsSpan(data), frame.Span[2..]);
+        int bytesWritten = transport.WriteMessage(data.Span, frame.Span[2..]);
         BinaryPrimitives.WriteUInt16BigEndian(frame.Span, checked((ushort)bytesWritten));
         int frameLength = 2 + bytesWritten;
         return pooled is null
-            ? writer.WriteAsync(new ReadOnlySequence<byte>(frame[..frameLength]), token)
+            ? writer.WriteAsync(frame[..frameLength], token)
             : writer.WriteAsync(pooled, frameLength, token: token);
     }
 
-    private static int ReadLengthBytes(ReadOnlySequence<byte> bytes)
-    {
-        SequenceReader<byte> reader = new(bytes);
-        return reader.TryReadBigEndian(out short length) ? (ushort)length : reader.UnreadSpan[0];
-    }
+    private static int ReadLengthBytes(ReadOnlySpan<byte> bytes)
+        => bytes.Length >= 2 ? BinaryPrimitives.ReadUInt16BigEndian(bytes) : bytes[0];
 
     private static void SetRemoteIdentity(IConnectionContext context, PublicKey remotePublicKey)
     {
@@ -315,7 +309,7 @@ public class NoiseProtocol : IConnectionProtocol
             for (; ; )
             {
                 ValueTask<IOResult> write;
-                using (ReadResult read = await upChannel.ReadOwnedAsync(MaxPlaintextPerMessage, ReadBlockingMode.WaitAny, token))
+                using (ReadResult read = await upChannel.ReadAsync(MaxPlaintextPerMessage, ReadBlockingMode.WaitAny, token))
                 {
                     if (read.Result != IOResult.Ok)
                     {
@@ -341,7 +335,7 @@ public class NoiseProtocol : IConnectionProtocol
                 int length;
                 bool partialPrefix;
                 // Read any available prefix bytes so EOF after one byte cannot look like EOF between records.
-                using (ReadResult prefix = await downChannel.ReadOwnedAsync(2, ReadBlockingMode.WaitAny, token: token))
+                using (ReadResult prefix = await downChannel.ReadAsync(2, ReadBlockingMode.WaitAny, token: token))
                 {
                     if (prefix.Result != IOResult.Ok)
                     {
@@ -350,14 +344,14 @@ public class NoiseProtocol : IConnectionProtocol
                         return prefix.Result == IOResult.Ended;
                     }
 
-                    length = ReadLengthBytes(prefix.Data);
-                    partialPrefix = prefix.Data.Length == 1;
+                    length = ReadLengthBytes(prefix.Span);
+                    partialPrefix = prefix.Length == 1;
                 }
                 if (partialPrefix)
                 {
-                    using ReadResult tail = await downChannel.ReadOwnedAsync(1, token: token);
+                    using ReadResult tail = await downChannel.ReadAsync(1, token: token);
                     if (tail.Result != IOResult.Ok) return false;
-                    length = (length << 8) | ReadLengthBytes(tail.Data);
+                    length = (length << 8) | ReadLengthBytes(tail.Span);
                 }
 
                 if (length < TagSize)
@@ -367,7 +361,7 @@ public class NoiseProtocol : IConnectionProtocol
 
                 byte[] buffer;
                 int bytesRead;
-                using (ReadResult dataReadResult = await downChannel.ReadOwnedAsync(length, token: token))
+                using (ReadResult dataReadResult = await downChannel.ReadAsync(length, token: token))
                 {
                     if (dataReadResult.Result != IOResult.Ok)
                     {
@@ -376,12 +370,12 @@ public class NoiseProtocol : IConnectionProtocol
                         return false;
                     }
                     buffer = new byte[length - TagSize];
-                    bytesRead = transport.ReadMessage(AsSpan(dataReadResult.Data), buffer);
+                    bytesRead = transport.ReadMessage(dataReadResult.Span, buffer);
                 }
 
                 if (bytesRead != 0)
                 {
-                    IOResult writeResult = await upChannel.WriteAsync(new ReadOnlySequence<byte>(buffer, 0, bytesRead), token: token);
+                    IOResult writeResult = await upChannel.WriteAsync(buffer.AsMemory(0, bytesRead), token: token);
                     if (writeResult != IOResult.Ok)
                     {
                         logger?.LogDebug("Receiving data failed due to {}", writeResult);

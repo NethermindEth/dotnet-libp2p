@@ -1,21 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
+namespace Nethermind.Libp2p.Channels;
 
-namespace Nethermind.Channels;
-
-/// <summary>A read and its storage lease. Copies share one idempotently disposable lease.</summary>
+/// <summary>A contiguous read and its storage lease. Copies share one idempotently disposable lease.</summary>
 /// <remarks>Owned memory is valid until disposal. Call <see cref="ToSlice"/> to acquire an independent lease.</remarks>
 public readonly struct ReadResult : IDisposable
 {
-    private readonly ReadOnlySequence<byte> _sequence;
+    private readonly ReadOnlyMemory<byte> _borrowed;
     internal PooledBuffer.Slice? Owner { get; }
 
-    private ReadResult(IOResult result, ReadOnlySequence<byte> sequence, PooledBuffer.Slice? owner = null)
+    private ReadResult(IOResult result, ReadOnlyMemory<byte> borrowed, PooledBuffer.Slice? owner = null)
     {
         Result = result;
-        _sequence = sequence;
+        _borrowed = borrowed;
         Owner = owner;
     }
 
@@ -25,17 +23,14 @@ public readonly struct ReadResult : IDisposable
     public static readonly ReadResult Empty = new(IOResult.Ok, default);
     public IOResult Result { get; }
     public bool IsOwned => Owner is not null;
-    public ReadOnlySequence<byte> Sequence => Owner is null ? _sequence : new(Owner.ReadOnlyMemory);
-    public long Length => Sequence.Length;
 
-    /// <summary>The contiguous contents. Use <see cref="Sequence"/> for segmented borrowed data.</summary>
-    public ReadOnlyMemory<byte> Memory => Sequence.IsSingleSegment
-        ? Sequence.First
-        : throw new InvalidOperationException("The read contains multiple segments. Use Sequence.");
-    public ReadOnlySpan<byte> Data => Memory.Span;
+    /// <summary>The contents as one region.</summary>
+    public ReadOnlyMemory<byte> Data => Owner is null ? _borrowed : Owner.ReadOnlyMemory;
+    public ReadOnlySpan<byte> Span => Data.Span;
+    public int Length => Owner is null ? _borrowed.Length : Owner.Length;
 
     /// <summary>Creates a successful read over stable borrowed storage that consumers may retain.</summary>
-    public static ReadResult Ok(ReadOnlySequence<byte> data) => new(IOResult.Ok, data);
+    public static ReadResult Ok(ReadOnlyMemory<byte> data) => new(IOResult.Ok, data);
 
     /// <summary>Transfers the supplied slice lease to a successful read. Disposing the result releases that lease.</summary>
     public static ReadResult FromOwnedSlice(PooledBuffer.Slice slice)
@@ -54,9 +49,9 @@ public readonly struct ReadResult : IDisposable
     {
         if (Result != IOResult.Ok) return ValueTask.FromResult(Result);
         ArgumentNullException.ThrowIfNull(writer);
-        return Owner is null ? writer.WriteAsync(_sequence, token) : writer.WriteAsync(Owner, token);
+        return Owner is null ? writer.WriteAsync(_borrowed, token) : writer.WriteAsync(Owner, token);
     }
 
-    public byte[] ToArray() => Sequence.ToArray();
+    public byte[] ToArray() => Data.ToArray();
     public void Dispose() => Owner?.Dispose();
 }

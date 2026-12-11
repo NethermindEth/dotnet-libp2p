@@ -108,7 +108,7 @@ public class RelayStopProtocol : ISessionProtocol<StopMessage, StopMessage>
     {
         try
         {
-            await foreach (ReadResult read in from.ReadAllOwnedAsync())
+            await foreach (ReadResult read in from.ReadAllAsync())
             {
                 IOResult result = await read.WriteToAsync(to).ConfigureAwait(false);
                 if (result != IOResult.Ok)

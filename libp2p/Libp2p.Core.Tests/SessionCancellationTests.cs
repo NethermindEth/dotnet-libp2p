@@ -172,7 +172,7 @@ class Transport(Channel p2p) : ITransportProtocol
             {
                 await foreach (var line in downChan.ReadAllAsync())
                 {
-                    await upChan.WriteAsync(line);
+                    await line.WriteToAsync(upChan);
                 }
             });
 
@@ -180,7 +180,7 @@ class Transport(Channel p2p) : ITransportProtocol
             {
                 await foreach (var line in upChan.ReadAllAsync())
                 {
-                    await downChan.WriteAsync(line);
+                    await line.WriteToAsync(downChan);
                 }
             });
 
@@ -207,7 +207,7 @@ class Transport(Channel p2p) : ITransportProtocol
             {
                 await foreach (var line in downChan.ReadAllAsync())
                 {
-                    await upChan.WriteAsync(line);
+                    await line.WriteToAsync(upChan);
                 }
             });
 
@@ -215,7 +215,7 @@ class Transport(Channel p2p) : ITransportProtocol
             {
                 await foreach (var line in upChan.ReadAllAsync())
                 {
-                    await downChan.WriteAsync(line);
+                    await line.WriteToAsync(downChan);
                 }
             });
 

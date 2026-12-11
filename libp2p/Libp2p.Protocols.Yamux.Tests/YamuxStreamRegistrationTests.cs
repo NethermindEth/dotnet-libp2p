@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
@@ -56,7 +55,7 @@ public class YamuxStreamRegistrationTests
             if (kind is 2 or 5)
             {
                 await WriteHeaderAsync(remote, DataFor(syn.StreamID, payload.Length), timeout.Token);
-                Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token),
+                Assert.That(await remote.WriteAsync(payload, timeout.Token),
                     Is.EqualTo(IOResult.Ok));
             }
             if (kind == 3)
@@ -86,7 +85,7 @@ public class YamuxStreamRegistrationTests
             }
             if (kind is 2 or 5)
             {
-                ReadOnlySequence<byte> received =
+                ReadOnlyMemory<byte> received =
                     await app.Reverse().ReadAsync(payload.Length, token: timeout.Token).OrThrow();
                 Assert.That(received.ToArray(), Is.EqualTo(payload),
                     "Immediate data must reach the locally opened stream, not be discarded.");
@@ -127,10 +126,10 @@ public class YamuxStreamRegistrationTests
                 byte[] payload = [(byte)iter, 2, 3, 4, 5, 6, 7, 8];
                 await WriteHeaderAsync(remote, AckFor(syn.StreamID), timeout.Token);
                 await WriteHeaderAsync(remote, DataFor(syn.StreamID, payload.Length), timeout.Token);
-                Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token),
+                Assert.That(await remote.WriteAsync(payload, timeout.Token),
                     Is.EqualTo(IOResult.Ok));
                 TestChannel app = await WaitForUpchannelAsync(ups, timeout.Token);
-                ReadOnlySequence<byte> received =
+                ReadOnlyMemory<byte> received =
                     await app.Reverse().ReadAsync(payload.Length, token: timeout.Token).OrThrow();
                 Assert.That(received.ToArray(), Is.EqualTo(payload), $"Iteration {iter}: reply discarded.");
             }
@@ -268,7 +267,7 @@ public class YamuxStreamRegistrationTests
                 StreamID = 1,
                 Length = early.Length
             }, timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(early), timeout.Token),
+            Assert.That(await remote.WriteAsync(early, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             await frameIgnored.Task.WaitAsync(timeout.Token);
 
@@ -282,9 +281,9 @@ public class YamuxStreamRegistrationTests
                 StreamID = 1,
                 Length = late.Length
             }, timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(late), timeout.Token),
+            Assert.That(await remote.WriteAsync(late, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
-            ReadOnlySequence<byte> received =
+            ReadOnlyMemory<byte> received =
                 await appChannel.Reverse().ReadAsync(late.Length, token: timeout.Token).OrThrow();
             Assert.That(received.ToArray(), Is.EqualTo(late),
                 "Post-registration frames must be delivered exactly once.");
@@ -433,7 +432,7 @@ public class YamuxStreamRegistrationTests
             int size = Math.Min(chunk, payload.Length - offset);
             byte[] slice = new byte[size];
             payload.AsSpan(offset, size).CopyTo(slice);
-            Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(slice), token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await app.WriteAsync(slice, token), Is.EqualTo(IOResult.Ok));
         }
     }
 
@@ -443,9 +442,9 @@ public class YamuxStreamRegistrationTests
         int offset = 0;
         while (offset < total)
         {
-            ReadOnlySequence<byte> chunk = await app.ReadAsync(total - offset, token: token).OrThrow();
-            chunk.CopyTo(collected.AsSpan(offset));
-            offset += (int)chunk.Length;
+            ReadOnlyMemory<byte> chunk = await app.ReadAsync(total - offset, token: token).OrThrow();
+            chunk.CopyTo(collected.AsMemory(offset));
+            offset += chunk.Length;
         }
         return collected;
     }
