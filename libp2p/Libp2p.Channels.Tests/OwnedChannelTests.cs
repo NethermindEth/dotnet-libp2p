@@ -10,6 +10,56 @@ namespace Nethermind.Libp2p.Channels.Tests;
 
 public class OwnedChannelTests
 {
+    [Test]
+    public async Task ReadAllReleasesLeasesWhenAdvancingAndDisposing()
+    {
+        Channel channel = new();
+        PoisonPool pool = new();
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5));
+        ReadResult second;
+        try
+        {
+            await using (IAsyncEnumerator<ReadResult> reads = channel.Reverse.ReadAllAsync(deadline.Token).GetAsyncEnumerator())
+            {
+                ReadResult first = await ReadNextChunkAsync(reads, 17);
+                Assert.That(pool.Returned, Is.Zero);
+
+                second = await ReadNextChunkAsync(reads, 23);
+                using (Assert.EnterMultipleScope())
+                {
+                    Assert.That(() => first.Data, Throws.TypeOf<ObjectDisposedException>());
+                    Assert.That(pool.Returned, Is.EqualTo(1));
+                }
+            }
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(() => second.Data, Throws.TypeOf<ObjectDisposedException>());
+                Assert.That(pool.Returned, Is.EqualTo(2));
+            }
+        }
+        finally
+        {
+            await channel.AbortAsync();
+        }
+
+        async Task<ReadResult> ReadNextChunkAsync(IAsyncEnumerator<ReadResult> reads, byte value)
+        {
+            ValueTask<IOResult> writing;
+            using (PooledBuffer input = PooledBuffer.Rent(1, pool))
+            {
+                input.Span[0] = value;
+                writing = channel.WriteAsync(input, 1, token: deadline.Token);
+            }
+
+            Assert.That(await reads.MoveNextAsync(), Is.True);
+            Assert.That(await writing, Is.EqualTo(IOResult.Ok));
+            ReadResult current = reads.Current;
+            Assert.That(current.Data.ToArray(), Is.EqualTo(new byte[] { value }));
+            return current;
+        }
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task ReadAllObservesCancellationBeforeOrDuringTheRead(bool cancelBeforeReading)
