@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading.Channels;
 using Nethermind.Libp2p.Core;
@@ -45,7 +44,7 @@ internal static class DelayedPipe
                 if (_pending.IsEmpty && !await ReceiveAsync(token)) return ReadResult.Ended;
                 ReadOnlyMemory<byte> all = _pending;
                 _pending = default;
-                return new ReadResult { Result = IOResult.Ok, Data = new ReadOnlySequence<byte>(all) };
+                return new ReadResult { Result = IOResult.Ok, Data = all };
             }
 
             byte[] result = new byte[length];
@@ -59,7 +58,7 @@ internal static class DelayedPipe
                 filled += take;
             }
 
-            return new ReadResult { Result = IOResult.Ok, Data = new ReadOnlySequence<byte>(result, 0, filled) };
+            return new ReadResult { Result = IOResult.Ok, Data = result.AsMemory(0, filled) };
         }
 
         private async ValueTask<bool> ReceiveAsync(CancellationToken token)
@@ -72,7 +71,7 @@ internal static class DelayedPipe
             return true;
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) =>
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) =>
             ValueTask.FromResult(outbound.TryWrite((TimeProvider.System.GetTimestamp() + delayTicks, bytes.ToArray()))
                 ? IOResult.Ok
                 : IOResult.Ended);

@@ -9,7 +9,6 @@ using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Identify.Dto;
 using NSubstitute;
 using NUnit.Framework;
-using System.Buffers;
 using System.Runtime.CompilerServices;
 
 namespace Libp2p.E2eTests;
@@ -66,7 +65,7 @@ public class IdentifyReadLimitsTests
             {
                 byte next = (byte)(length & 0x7f);
                 length >>= 7;
-                await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new[] { length == 0 ? next : (byte)(next | 0x80) }));
+                await channel.Reverse.WriteAsync(new[] { length == 0 ? next : (byte)(next | 0x80) });
             } while (length != 0);
 
             Assert.ThrowsAsync<InvalidDataException>(async () => await read.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -94,7 +93,7 @@ public class IdentifyReadLimitsTests
             if (stage != 0)
             {
                 byte[] prefix = stage == 1 ? [0x80] : [0x40];
-                await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(prefix));
+                await channel.Reverse.WriteAsync(prefix);
             }
 
             Assert.That(clock.DueTime, Is.EqualTo(TimeSpan.FromSeconds(5)));
@@ -150,7 +149,7 @@ public class IdentifyReadLimitsTests
             ReadToken = token;
             return _inner.ReadAsync(length, blockingMode, token);
         }
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => _inner.WriteAsync(bytes, token);
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => _inner.WriteAsync(bytes, token);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => _inner.WriteEofAsync(token);
         public ValueTask CloseAsync() => _inner.CloseAsync();
         public ValueTask AbortAsync() => _inner.AbortAsync();

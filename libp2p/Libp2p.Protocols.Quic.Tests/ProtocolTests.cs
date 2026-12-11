@@ -147,7 +147,7 @@ public class ProtocolTests
         public async Task ListenAsync(IChannel downChannel, ISessionContext context)
         {
             int request = await downChannel.ReadVarintAsync();
-            ReadResult result = await downChannel.ReadAsync(0, ReadBlockingMode.WaitAny);
+            using ReadResult result = await downChannel.ReadAsync(0, ReadBlockingMode.WaitAny);
             Assert.That(result.Result, Is.EqualTo(IOResult.Ended));
             await downChannel.WriteVarintAsync(request + 1);
         }

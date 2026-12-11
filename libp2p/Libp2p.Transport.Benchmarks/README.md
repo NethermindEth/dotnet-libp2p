@@ -25,7 +25,7 @@ single-sample invocation or five streams for multiple samples, then measures
 each stream separately. Connection establishment and warmup are excluded.
 Stream opening, negotiation, transfer and completion are included. Payload is
 sent in 64 KiB chunks, and both endpoints validate the received byte count.
-They also check every payload segment against the expected byte value using
+They also check every received chunk against the expected byte value using
 `IndexOfAnyExcept`; this validation cost is included in the timed transfer.
 The process has a two-minute timeout. This is local loopback performance; remote
 latency, packet loss and network hardware are outside the measurement.

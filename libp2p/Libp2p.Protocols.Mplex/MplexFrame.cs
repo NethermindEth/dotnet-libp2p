@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using Nethermind.Libp2p.Core;
-using System.Buffers;
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Protocols.Mplex.Tests")]
@@ -34,7 +33,7 @@ internal readonly record struct MplexFrame(ulong StreamId, MplexFlag Flag, int L
         return new(header >> 3, flag, (int)length);
     }
 
-    public byte[] Encode(ReadOnlySequence<byte> payload)
+    public byte[] Encode(ReadOnlySpan<byte> payload)
     {
         Validate(StreamId, Flag, unchecked((ulong)Length));
         if (payload.Length != Length) throw new InvalidDataException("Mplex frame length does not match its payload.");
@@ -60,7 +59,8 @@ internal readonly record struct MplexFrame(ulong StreamId, MplexFlag Flag, int L
         for (int i = 0; i < 9; i++)
         {
             token.ThrowIfCancellationRequested();
-            byte next = (await reader.ReadAsync(1, token: token).OrThrow()).FirstSpan[0];
+            using ReadResult read = await reader.ReadAsync(1, token: token);
+            byte next = read.OrThrow().Span[0];
             value |= (ulong)(next & 127) << (7 * i);
             if ((next & 128) == 0)
             {

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Collections.Concurrent;
 
 namespace Nethermind.Libp2p.Core.Tests;
@@ -66,7 +65,7 @@ public class ChannelConcurrencyFuzzTests
                 switch (op)
                 {
                     case 0:
-                        Assert.That(await Bounded(channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), cancel.Token)),
+                        Assert.That(await Bounded(channel.WriteAsync(new byte[] { 1 }, cancel.Token)),
                             Is.AnyOf(IOResult.Ok, IOResult.Cancelled), $"iter {i}");
                         break;
                     case 1:
@@ -83,7 +82,7 @@ public class ChannelConcurrencyFuzzTests
                             Is.AnyOf(IOResult.Ok, IOResult.Cancelled), $"iter {i}");
                         break;
                     default:
-                        Assert.That(await Bounded(channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 }), cancel.Token)),
+                        Assert.That(await Bounded(channel.Reverse.WriteAsync(new byte[] { 2 }, cancel.Token)),
                             Is.AnyOf(IOResult.Ok, IOResult.Cancelled), $"iter {i}");
                         break;
                 }
@@ -101,7 +100,7 @@ public class ChannelConcurrencyFuzzTests
 
         // A channel that was only ever cancelled stays fully reusable.
         Channel reusable = new();
-        Task<IOResult> write = reusable.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 9 })).AsTask();
+        Task<IOResult> write = reusable.WriteAsync(new byte[] { 9 }).AsTask();
         Assert.That((await reusable.Reverse.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 9 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -142,10 +141,10 @@ public class ChannelConcurrencyFuzzTests
                         sent[id] = 0;
                         byte[] token = BitConverter.GetBytes(id);
                         IOResult result = oneWay
-                            ? await channel.WriteAsync(new ReadOnlySequence<byte>(token), timeout.Token)
+                            ? await channel.WriteAsync(token, timeout.Token)
                             : await (id % 2 == 0
-                                ? channel.WriteAsync(new ReadOnlySequence<byte>(token), timeout.Token)
-                                : channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(token), timeout.Token));
+                                ? channel.WriteAsync(token, timeout.Token)
+                                : channel.Reverse.WriteAsync(token, timeout.Token));
                         if (result != IOResult.Ok)
                         {
                             writeOutcomes.AddOrUpdate($"early-{result}", 1, (_, n) => n + 1);
@@ -312,7 +311,7 @@ public class ChannelConcurrencyFuzzTests
                         byte[] payload = new byte[local.Next(0, 128)];
                         local.NextBytes(payload);
                         IChannel side = local.Next(2) == 0 ? channel : channel.Reverse;
-                        IOResult result = await side.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token);
+                        IOResult result = await side.WriteAsync(payload, timeout.Token);
                         if (result == IOResult.InternalError)
                         {
                             faults.Enqueue(new InvalidDataException(

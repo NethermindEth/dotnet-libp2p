@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 # SPDX-License-Identifier: MIT
 
-import json
 import os
 from pathlib import Path
 import re
@@ -11,7 +10,7 @@ import textwrap
 import unittest
 import xml.etree.ElementTree as ET
 
-from discover_test_projects import DiscoveryError, ci_projects, ci_solution, discover
+from discover_test_projects import DiscoveryError, discover
 
 
 REPO = Path(__file__).resolve().parents[2]
@@ -35,69 +34,56 @@ class DiscoveryTests(unittest.TestCase):
     def solution_with(self, *projects):
         self.solution.write_text("<Solution>" + "".join(f'<Project Path="{p}" />' for p in projects) + "</Solution>")
 
-    def test_root_solution_has_only_libraries_and_core_tests(self):
-        paths = {project.attrib["Path"] for project in ET.parse(REPO / "Libp2p.slnx").getroot().iter("Project")}
-        outside_scope = {path for path in paths
-                         if path.startswith("samples/") or ".Benchmarks/" in path
-                         or (path.endswith((".Tests.csproj", ".E2eTests.csproj"))
-                             and Path(path).name != "Libp2p.Core.Tests.csproj")}
-        self.assertFalse(outside_scope, sorted(outside_scope))
+    def test_solution_lists_every_project_in_its_folder(self):
+        solution = ET.parse(REPO / "Libp2p.slnx").getroot()
+        folders = {project.attrib["Path"]: folder.attrib["Name"]
+                   for folder in solution.iter("Folder") for project in folder.iter("Project")}
+        listed = [project.attrib["Path"] for project in solution.iter("Project")]
+        self.assertEqual(len(listed), len(set(listed)), "Duplicate solution project")
+        projects = {path.relative_to(REPO).as_posix()
+                    for pattern in ("libp2p/*/*.csproj", "samples/*/*.csproj") for path in REPO.glob(pattern)}
+        self.assertEqual(projects, set(listed))
 
-    def test_default_discovery_combines_split_solutions(self):
+        def expected(path):
+            name = Path(path).stem
+            if path.startswith("samples/"):
+                return "/samples/"
+            if name.endswith(("Benchmarks", ".Tests", ".E2eTests", ".TestsBase")):
+                return "/benchmarks/" if name.endswith("Benchmarks") else "/tests/"
+            return "/protocols/" if name.startswith("Libp2p.Protocols.") else None
+
+        self.assertEqual({path: expected(path) for path in listed}, {path: folders.get(path) for path in listed})
+
+    def test_only_the_maui_sample_is_excluded_from_the_solution_build(self):
+        # Its restore needs the MAUI workload, which neither CI nor a default checkout has.
+        excluded = [project.attrib["Path"] for project in ET.parse(REPO / "Libp2p.slnx").getroot().iter("Project")
+                    if any(rule.get("Project") == "false" for rule in project.iter("Build"))]
+        self.assertEqual(["samples/maui-chat/MauiChat.csproj"], excluded)
+
+    def test_default_discovery_reads_the_root_solution(self):
         first = self.project()
         second = self.project("Other.E2eTests")
-        self.solution_with(first)
-        directory = self.repo / "solutions"
-        directory.mkdir()
-        (directory / "Tests.slnx").write_text(
-            f'<Solution><Project Path="../{second}" /><Project Path="../{first}" /></Solution>')
+        self.solution_with(second, first)
         self.assertEqual(sorted([first, second]), discover(self.repo))
 
     def test_current_inventory_and_support_library_exclusion(self):
         paths = discover(REPO)
         self.assertEqual(sorted(set(paths)), paths)
         self.assertFalse(any("TestsBase" in p for p in paths))
-        # Pin today's twenty-one suites while allowing additional suites to be discovered automatically.
-        names = ["Core.Tests", "E2eTests", "Samples.Chat.Tests", "Samples.Perf.Tests"]
+        # Pin today's twenty-three suites while allowing additional suites to be discovered automatically.
+        names = ["Channels.Tests", "Core.Tests", "E2eTests", "Samples.Chat.Tests", "Samples.Perf.Tests"]
         names += ["Protocols." + name + ".Tests" for name in (
-            "AutoTls", "IpTcp", "KadDht", "Mplex", "Multistream", "Noise", "Ping", "Plaintext",
+            "AutoNat", "AutoTls", "IpTcp", "KadDht", "Mplex", "Multistream", "Noise", "Ping", "Plaintext",
             "Pubsub", "Quic", "RequestResponse", "Tls", "WebRtc", "WebSockets", "Yamux")]
         names += ["Protocols.Pubsub.E2eTests", "Protocols.PubsubPeerDiscovery.E2eTests"]
         expected = {f"libp2p/Libp2p.{name}/Libp2p.{name}.csproj" for name in names}
-        self.assertEqual(21, len(expected))
+        self.assertEqual(23, len(expected))
         self.assertTrue(expected.issubset(paths), expected - set(paths))
 
-    def test_ci_build_inventory_preserves_all_library_projects_and_samples(self):
-        expected = {path.relative_to(REPO).as_posix() for path in (REPO / "libp2p").glob("*/*.csproj")}
-        expected.update(f"samples/{folder}/{name}.csproj" for folder, name in (
-            ("ai-server", "AIServer"), ("chat", "Chat"), ("perf-benchmarks", "PerfBenchmarks"),
-            ("pubsub-chat", "PubsubChat"), ("transport-interop", "TransportInterop")))
-        self.assertEqual(sorted(expected), ci_projects(REPO))
-
-    def test_build_inventory_uses_the_same_omission_guard(self):
-        self.project()
-        self.solution_with()
-        with self.assertRaisesRegex(DiscoveryError, "missing from Libp2p.slnx.*Future.Tests"):
-            ci_projects(self.repo)
-
-    def test_ci_solution_matches_build_inventory(self):
-        paths = [Path(project.attrib["Path"])
-                 for project in ET.fromstring(ci_solution(REPO)).iter("Project")]
-        self.assertTrue(all(path.is_absolute() for path in paths))
-        self.assertEqual(ci_projects(REPO), [path.relative_to(REPO).as_posix() for path in paths])
-
-    def test_split_solutions_reject_missing_members_and_unlisted_runners(self):
+    def test_runner_excluded_from_the_solution_build(self):
         suite = self.project()
-        self.solution_with(suite)
-        directory = self.repo / "solutions"
-        directory.mkdir()
-        partition = directory / "Tests.slnx"
-        partition.write_text('<Solution><Project Path="../Missing.Tests.csproj" /></Solution>')
-        with self.assertRaisesRegex(DiscoveryError, "missing.*Missing.Tests.csproj"):
-            discover(self.repo)
-        partition.write_text("<Solution />")
-        self.project("Unlisted.Tests")
-        with self.assertRaisesRegex(DiscoveryError, "missing from.*Unlisted.Tests"):
+        self.solution.write_text(f'<Solution><Project Path="{suite}"><Build Project="false" /></Project></Solution>')
+        with self.assertRaisesRegex(DiscoveryError, "excluded from the Libp2p.slnx build.*Future.Tests"):
             discover(self.repo)
 
     def test_future_suite_spaces_duplicate_and_sorted_paths(self):
@@ -180,10 +166,11 @@ def workflow_step(workflow, name):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_library_filter_selects_all_published_projects(self):
+    def test_publish_packs_every_shipping_project(self):
         _, script = workflow_step("publish.yml", "Publish")
         targets = re.findall(r"^dotnet pack (\S+)", script, re.M)
         self.assertTrue(targets, "Expected explicit published project paths")
+        self.assertEqual(len(targets), len(set(targets)), "Duplicate published project")
         published = set()
         for target in targets:
             path = REPO / target
@@ -192,20 +179,31 @@ class WorkflowTests(unittest.TestCase):
             self.assertTrue(projects[0].is_file(), target)
             published.add(projects[0].relative_to(REPO).as_posix())
 
-        selected = json.loads((REPO / "solutions/Library.slnf").read_text())["solution"]["projects"]
-        self.assertEqual(len(selected), len(set(selected)), "Duplicate library selection")
-        self.assertEqual(published, set(selected))
+        # The shipping libraries are the solution's root and protocol projects. These two are not
+        # released: the enum generator only runs while building Core, and AutoNAT has not been released yet.
+        unpublished = {f"libp2p/{name}/{name}.csproj"
+                       for name in ("Libp2p.Generators.Enums", "Libp2p.Protocols.AutoNat")}
+        solution = ET.parse(REPO / "Libp2p.slnx").getroot()
+        grouped = {project.attrib["Path"] for folder in solution.iter("Folder")
+                   if folder.attrib["Name"] != "/protocols/" for project in folder.iter("Project")}
+        shipping = {project.attrib["Path"] for project in solution.iter("Project")} - grouped
+        self.assertTrue(unpublished.issubset(shipping), unpublished - shipping)
+        self.assertEqual(shipping - unpublished, published)
 
-    def test_both_workflows_use_the_combined_build_inventory(self):
-        for workflow in ("test.yml", "publish.yml"):
+    def test_workflows_restore_and_build_the_root_solution(self):
+        for workflow in ("test.yml", "publish.yml", "codeql.yml"):
             with self.subTest(workflow=workflow):
-                _, generation = workflow_step(workflow, "Generate CI solution")
-                _, restore = workflow_step(workflow, "Install dependencies")
-                _, build = workflow_step(workflow, "Build")
-                self.assertIn('python3 .github/scripts/discover_test_projects.py --ci-solution > "$RUNNER_TEMP/ci.slnx"', generation)
-                self.assertIn('dotnet restore "$RUNNER_TEMP/ci.slnx" -p:RestoreConfigFile="$PWD/nuget.config"', restore)
-                self.assertIn('dotnet build "$RUNNER_TEMP/ci.slnx" -c ${{ env.BUILD_CONFIG }} --no-restore', build)
-                for script in (generation, restore, build):
+                if workflow == "codeql.yml":
+                    restore = build = workflow_step(workflow, "Build")[1]
+                    configuration = "Release"
+                else:
+                    _, restore = workflow_step(workflow, "Install dependencies")
+                    _, build = workflow_step(workflow, "Build")
+                    configuration = "${{ env.BUILD_CONFIG }}"
+                self.assertIn('dotnet restore Libp2p.slnx -p:RestoreConfigFile="$PWD/nuget.config"', restore)
+                self.assertIn(f"dotnet build Libp2p.slnx -c {configuration} --no-restore", build)
+                self.assertNotIn("ci.slnx", (REPO / ".github/workflows" / workflow).read_text())
+                for script in (restore, build):
                     subprocess.run(["bash", "-n"], input=script, text=True, check=True)
                 if workflow == "publish.yml":
                     self.assertIn("-p:Version=${{ inputs.version }}", build)
@@ -226,23 +224,10 @@ class WorkflowTests(unittest.TestCase):
                                    PATH=directory + os.pathsep + os.environ["PATH"])
                         result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
                         self.assertEqual(int(code), result.returncode, result.stderr)
-                        expected = [f"{directory}/ci.slnx"]
+                        expected = ["Libp2p.slnx"]
                         if code == "0":
                             expected.append("next")
                         self.assertEqual(expected, (root / "trace").read_text().splitlines())
-
-    def test_failed_build_inventory_stops_before_restore(self):
-        for workflow in ("test.yml", "publish.yml"):
-            with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                command = root / "python3"
-                command.write_text("#!/bin/bash\nexit 17\n")
-                command.chmod(0o755)
-                script = workflow_step(workflow, "Generate CI solution")[1] + '\ntouch "$RUNNER_TEMP/restore"\n'
-                env = dict(os.environ, RUNNER_TEMP=directory, PATH=directory + os.pathsep + os.environ["PATH"])
-                result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
-                self.assertEqual(17, result.returncode)
-                self.assertFalse((root / "restore").exists())
 
     def run_suites(self, workflow, project, exits):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -359,7 +358,7 @@ public sealed class WebSocketProtocol(
 
             byte[] payload = buffer.AsSpan(0, result.Count).ToArray();
             logger?.LogTrace("WebSocket received {Length} bytes", payload.Length);
-            IOResult writeResult = await upChannel.WriteAsync(new ReadOnlySequence<byte>(payload), token);
+            IOResult writeResult = await upChannel.WriteAsync(payload, token);
             if (writeResult is not IOResult.Ok)
             {
                 break;
@@ -371,16 +370,15 @@ public sealed class WebSocketProtocol(
 
     private static async Task WriteToWebSocketAsync(SocketWebSocket webSocket, IChannel upChannel, ILogger? logger, CancellationToken token)
     {
-        await foreach (ReadResult read in upChannel.ReadAllOwnedAsync(token))
+        await foreach (ReadResult read in upChannel.ReadAllAsync(token))
         {
             if (webSocket.State is not WebSocketState.Open)
             {
                 break;
             }
 
-            ReadOnlySequence<byte> data = read.Data;
-            logger?.LogTrace("WebSocket sending {Length} bytes", data.Length);
-            await webSocket.SendAsync(data.IsSingleSegment ? data.First : data.ToArray(), WebSocketMessageType.Binary,
+            logger?.LogTrace("WebSocket sending {Length} bytes", read.Length);
+            await webSocket.SendAsync(read.Data, WebSocketMessageType.Binary,
                 endOfMessage: true, cancellationToken: token);
         }
     }

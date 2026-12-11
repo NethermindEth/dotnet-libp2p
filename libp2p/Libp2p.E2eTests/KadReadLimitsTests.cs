@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using Libp2p.Protocols.KadDht;
 using Libp2p.Protocols.KadDht.Integration;
@@ -294,7 +293,7 @@ public class KadReadLimitsTests
         {
             if (stall)
             {
-                await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 5 })).OrThrow();
+                await channel.WriteAsync(new byte[] { 5 }).OrThrow();
                 Written.TrySetResult();
                 await channel.ReadAsync(1).OrThrow();
                 Assert.Fail("An incomplete request must end in a stream reset.");
@@ -320,7 +319,7 @@ public class KadReadLimitsTests
             try
             {
                 await channel.ReadPrefixedProtobufAsync(Message.Parser);
-                await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 5 })).OrThrow();
+                await channel.WriteAsync(new byte[] { 5 }).OrThrow();
                 Ready.TrySetResult();
                 await channel.ReadAsync(1).OrThrow();
             }
