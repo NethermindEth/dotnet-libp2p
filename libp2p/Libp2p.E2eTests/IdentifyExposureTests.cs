@@ -44,6 +44,35 @@ public class IdentifyExposureTests
         }
     }
 
+/// <summary>
+    /// A WSS listener advertises a forge hostname, which carries no IP component at all. Identify
+    /// must pass it through: the expansion treats an address it cannot express as an IPEndPoint as a
+    /// wildcard and substitutes local interfaces, and ListenAddrs is built by round-tripping through
+    /// IPEndPoint, which drops the hostname and the /wss. Either way peers learn endpoints for a
+    /// transport the node is not listening on.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AForgeHostnameAndItsTransportSurviveIdentify(bool push)
+    {
+        Multiaddress forge = $"/dns4/1-1-1-1.peer.libp2p.direct/tcp/443/wss/p2p/{TestPeers.PeerId(91)}";
+        Multiaddress plain = "/ip4/192.168.1.5/tcp/4001";
+
+        Identify message = await SendAsync(new ProtocolStackSettings { Protocols = [] }, push, forge, plain);
+        PeerRecord record = PeerRecord.Parser.ParseFrom(SignedEnvelope.Parser.ParseFrom(message.SignedPeerRecord).Payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(record.Addresses.Select(a => a.Multiaddr),
+                Does.Contain(ByteString.CopyFrom(forge.ToBytes())),
+                "the signed record lost the forge hostname or its transport");
+            Assert.That(message.ListenAddrs,
+                Does.Contain(ByteString.CopyFrom(forge.ToBytes())),
+                "ListenAddrs lost the forge hostname or its transport");
+            Assert.That(message.ListenAddrs, Does.Contain(ByteString.CopyFrom(plain.ToBytes())));
+        }
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task AdvertisementIncludesOnlyDistinctExposedSessionProtocols(bool push)
