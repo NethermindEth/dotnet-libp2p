@@ -14,6 +14,20 @@ public partial class PubsubRouter
 
     private bool IsLocallySubscribed(string topic) => topicState.TryGetValue(topic, out Topic? state) && state.IsSubscribed;
 
+    private PubsubSettings.SignaturePolicy SignaturePolicyFor(string topic) =>
+        topicState.TryGetValue(topic, out Topic? state) && state.SignaturePolicy is { } policy ? policy : _settings.DefaultSignaturePolicy;
+
+    private Func<PeerId, Message, MessageValidity>? ValidatorFor(string topic) =>
+        topicState.TryGetValue(topic, out Topic? state) && state.Validator is { } validator ? validator : VerifyMessage;
+
+    internal void EnsureSignaturePolicySupported(PubsubSettings.SignaturePolicy? policy)
+    {
+        if (policy is PubsubSettings.SignaturePolicy.StrictNoSign && _settings.GetMessageId == PubsubSettings.ConcatFromAndSeqno)
+        {
+            throw new InvalidOperationException("StrictNoSign requires a custom GetMessageId function.");
+        }
+    }
+
     public ITopic GetTopic(string topicId, bool subscribe = true)
     {
         Topic topic = topicState.GetOrAdd(topicId, static (id, router) => new(router, id), this);
@@ -224,7 +238,7 @@ public partial class PubsubRouter
         // peer and the heartbeat. Only the sequence number needs router state, and it is unique
         // without the lock.
         Rpc rpc = new();
-        if (_settings.DefaultSignaturePolicy is PubsubSettings.SignaturePolicy.StrictNoSign)
+        if (SignaturePolicyFor(topicId) is PubsubSettings.SignaturePolicy.StrictNoSign)
         {
             rpc.Publish.Add(new Message
             {
@@ -238,6 +252,17 @@ public partial class PubsubRouter
         }
 
         Message publishedMessage = rpc.Publish[0];
+        // Like go-libp2p, a topic validator also gates local messages. The router-wide
+        // VerifyMessage never ran on publish and still does not.
+        if (topicState.GetValueOrDefault(topicId)?.Validator is { } validator)
+        {
+            MessageValidity validity = validator(localPeer.Identity.PeerId, publishedMessage.Clone());
+            if (validity is not MessageValidity.Accepted)
+            {
+                throw new InvalidOperationException($"The validator for topic {topicId} returned {validity} for a local message.");
+            }
+        }
+
         SharedFrame frame = new(rpc);
         MessageId messageId;
         _messageIdCalculations.Wait();

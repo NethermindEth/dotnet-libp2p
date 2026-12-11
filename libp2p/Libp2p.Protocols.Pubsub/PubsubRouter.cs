@@ -223,7 +223,8 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
     /// <summary>
     /// Perform only synchronous checks here. Return <see cref="MessageValidity.Deferred"/> to
     /// request admission to the bounded pending store; start asynchronous work in
-    /// <see cref="OnDeferredMessage"/>. Do not mutate the message.
+    /// <see cref="OnDeferredMessage"/>. Do not mutate the message. A topic with its own
+    /// <see cref="ITopic.Validator"/> uses that instead.
     /// </summary>
     public Func<PeerId, Message, MessageValidity>? VerifyMessage = null;
 
@@ -384,10 +385,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
         {
             throw new ArgumentOutOfRangeException(nameof(PubsubSettings.PendingValidationTimeout));
         }
-        if (_settings.DefaultSignaturePolicy is PubsubSettings.SignaturePolicy.StrictNoSign && _settings.GetMessageId == PubsubSettings.ConcatFromAndSeqno)
-        {
-            throw new InvalidOperationException("StrictNoSign requires a custom GetMessageId function.");
-        }
+        EnsureSignaturePolicySupported(_settings.DefaultSignaturePolicy);
 
         if (_settings.DirectConnectPeriod <= 0)
         {

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Protocols.Pubsub.Dto;
 
 namespace Nethermind.Libp2p.Protocols.Pubsub;
 
@@ -54,6 +55,29 @@ internal class Topic : ITopic
     internal string Name => topicName;
 
     public event Action<PeerId, byte[]>? OnMessage;
+
+    // -1 means unset, so the router default applies.
+    private int signaturePolicy = -1;
+    public PubsubSettings.SignaturePolicy? SignaturePolicy
+    {
+        get
+        {
+            int value = Volatile.Read(ref signaturePolicy);
+            return value < 0 ? null : (PubsubSettings.SignaturePolicy)value;
+        }
+        set
+        {
+            if (value is { } policy && !Enum.IsDefined(policy))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value), policy, "Unknown signature policy.");
+            }
+            router.EnsureSignaturePolicySupported(value);
+            Volatile.Write(ref signaturePolicy, value is null ? -1 : (int)value.Value);
+        }
+    }
+
+    private volatile Func<PeerId, Message, MessageValidity>? validator;
+    public Func<PeerId, Message, MessageValidity>? Validator { get => validator; set => validator = value; }
 
     internal IPartialMessagesTopic ConfigurePartialMessages(PartialMessagesTopicOptions options)
     {
@@ -111,6 +135,18 @@ internal sealed class PartialMessagesTopic : IPartialMessagesTopic
     public bool IsSubscribed => topic.IsSubscribed;
     public bool RequestsPartialMessages => topic.RequestsPartialMessages;
     public bool SupportsSendingPartialMessages => topic.SupportsSendingPartialMessages;
+
+    public PubsubSettings.SignaturePolicy? SignaturePolicy
+    {
+        get => topic.SignaturePolicy;
+        set => topic.SignaturePolicy = value;
+    }
+
+    public Func<PeerId, Message, MessageValidity>? Validator
+    {
+        get => topic.Validator;
+        set => topic.Validator = value;
+    }
 
     public void Publish(byte[] value) => topic.Publish(value);
 

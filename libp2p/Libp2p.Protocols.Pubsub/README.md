@@ -90,6 +90,44 @@ router.VerifyMessage = (sourcePeer, message) => NeedsAsyncCheck(message)
 
 Configure `MaxPendingValidationMessages`, `MaxPendingValidationBytes`, and `PendingValidationTimeout` in `PubsubSettings` to bound deferred work. `PendingValidationCount` reports the current unexpired count. If the store is full, the callback is absent, or the timeout is invalid, the router drops the deferred message without scoring its source because these are local capacity or configuration conditions. Expired entries are removed when the router next processes a message or queries the count; application validation work is not cancelled on expiry or disposal. An invalid signature is rejected before `VerifyMessage` and does not reserve its message ID, so replaying the same invalid message repeats signature verification.
 
+### Per-topic validation and signature policy
+
+A topic can set its own `Validator` and `SignaturePolicy`. Each one left null falls back to `VerifyMessage` and `PubsubSettings.DefaultSignaturePolicy`. Get the topic with `subscribe: false` and subscribe after setting them, so the router never handles the topic with the defaults.
+
+The default message ID is built from the `from` and `seqno` fields, which unsigned messages leave out, so setting `StrictNoSign` throws unless the router was created with a custom `GetMessageId`:
+
+```csharp
+services.AddSingleton(new PubsubSettings
+{
+    GetMessageId = message => new MessageId(SHA256.HashData(message.Data.Span)),
+});
+```
+
+```csharp
+ITopic blocks = router.GetTopic("blocks", subscribe: false);
+blocks.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign;
+blocks.Validator = (sourcePeer, message) => IsValidBlock(message.Data.Span)
+    ? MessageValidity.Accepted
+    : MessageValidity.Rejected;
+blocks.Subscribe();
+```
+
+The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. `Publish` cannot wait for `CompleteValidation`, so a topic validator that defers must return a final verdict when `sourcePeer` is the local peer, or every publish it defers throws:
+
+```csharp
+PeerId self = peer.Identity.PeerId;
+blocks.Validator = (sourcePeer, message) =>
+{
+    if (!NeedsAsyncCheck(message))
+    {
+        return MessageValidity.Accepted;
+    }
+    return sourcePeer == self ? ValidateLocalBlock(message) : MessageValidity.Deferred;
+};
+```
+
+The signature policy decides whether published messages are signed and which received messages pass signature verification; forwarding reuses the received message unchanged. `StrictNoSign` requires a custom `GetMessageId`, whether set globally or on a topic. Both settings stay on the topic across unsubscribe and resubscribe; set them back to null to use the router defaults.
+
 ## Connecting pubsub peers
 
 Use one of the discovery mechanisms to populate `IPeerStore`, or add known peer addresses manually:
