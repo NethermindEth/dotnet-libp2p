@@ -19,3 +19,7 @@ certificate publishes on binding.
 Because the broker dials this peer before it issues, a public TCP or QUIC listener
 should be running too; the WSS listener cannot answer that dial before it has the
 certificate the dial is for.
+
+The AutoTLS hostname is only produced for a literal address the forge can name, so a
+wildcard bind such as `/ip4/0.0.0.0/tcp/443/wss` publishes the wildcard instead and
+gets no certificate. Bind the reachable address.

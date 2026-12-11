@@ -38,18 +38,24 @@ services
         opts.AcmeDirectoryUrl = AutoTlsOptions.StagingAcmeDirectoryUrl; // for testing
     });
 
-// Listening on a public /wss address is all that is needed. The listener configures
-// the provider itself, and a public TCP or QUIC listener gives the broker something
-// to dial while the WSS listener has no certificate yet.
+// Bind the address the node is reachable on. The listener configures the provider
+// itself, and the TCP listener gives the broker something to dial while the WSS
+// listener has no certificate yet.
 await localPeer.StartListenAsync([
-    Multiaddress.Decode("/ip4/0.0.0.0/tcp/4001"),
-    Multiaddress.Decode("/ip4/0.0.0.0/tcp/443/wss"),
+    Multiaddress.Decode($"/ip4/{publicIp}/tcp/4001"),
+    Multiaddress.Decode($"/ip4/{publicIp}/tcp/443/wss"),
 ]);
 ```
 
 `ListenAddresses` reports `/dns4/<encoded-ip>.<base36-peer-id>.libp2p.direct/tcp/443/wss`
 once a certificate exists. The port and the endpoint are unchanged, since the
 hostname resolves to that same address.
+
+The address has to be a literal the forge can name. **A wildcard bind such as
+`/ip4/0.0.0.0/tcp/443/wss` gets no hostname and no certificate**, because `0.0.0.0`
+is not a public address to name; it is published as the wildcard, which Identify
+then expands to one plain-TCP address per interface, losing the `/wss`. Bind the
+reachable address, or name it in `AnnouncedAddresses`.
 
 Startup is never held on issuance: the listener completes startup on its bind,
 which matters because one that does not report ready within five seconds is
