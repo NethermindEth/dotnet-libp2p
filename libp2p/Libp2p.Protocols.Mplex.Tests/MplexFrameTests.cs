@@ -4,7 +4,6 @@
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Mplex;
 using NUnit.Framework;
-using System.Buffers;
 
 namespace Nethermind.Libp2p.Protocols.Mplex.Tests;
 
@@ -40,7 +39,7 @@ internal class MplexFrameTests
     public void EncodesExactFrameBytes()
     {
         MplexFrame frame = new(16, MplexFlag.MessageInitiator, 3);
-        Assert.That(frame.Encode(new ReadOnlySequence<byte>(new byte[] { 1, 2, 3 })),
+        Assert.That(frame.Encode(new byte[] { 1, 2, 3 }),
             Is.EqualTo(Convert.FromHexString("820103010203")));
     }
 
@@ -56,7 +55,7 @@ internal class MplexFrameTests
     public void OutboundLengthMustMatchPayload(int declared, int actual)
     {
         Assert.Throws<InvalidDataException>(() => new MplexFrame(0, MplexFlag.MessageInitiator, declared)
-            .Encode(new ReadOnlySequence<byte>(new byte[actual])));
+            .Encode(new byte[actual]));
     }
 
     [Test]
@@ -76,7 +75,7 @@ internal class MplexFrameTests
             token.ThrowIfCancellationRequested();
             LargestRead = Math.Max(LargestRead, length);
             if (length > bytes.Length - Offset) return ValueTask.FromResult(ReadResult.Ended);
-            ReadResult result = new() { Result = IOResult.Ok, Data = new ReadOnlySequence<byte>(bytes.AsMemory(Offset, length)) };
+            ReadResult result = new() { Result = IOResult.Ok, Data = bytes.AsMemory(Offset, length) };
             Offset += length;
             return ValueTask.FromResult(result);
         }

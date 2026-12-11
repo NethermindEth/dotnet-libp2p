@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using Google.Protobuf;
 using Nethermind.Libp2p.Core;
@@ -82,7 +81,7 @@ public class WebRtcDirectNoiseHandshakeTests
         Task initiatorHandshake = WebRtcDirectNoiseHandshake.HandshakeAsync(
             initiatorSide, new Identity(), prologue, isInitiator: true, abandoned.Token);
 
-        ReadResult header = await silentResponder.ReadAsync(2).AsTask().WaitAsync(HandshakeTimeout);
+        using ReadResult header = await silentResponder.ReadAsync(2).AsTask().WaitAsync(HandshakeTimeout);
         Assert.That(header.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(
             BinaryPrimitives.ReadUInt16BigEndian(header.Data.ToArray()),

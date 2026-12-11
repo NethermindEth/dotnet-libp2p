@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using Nethermind.Libp2p.Core;
 using NUnit.Framework;
@@ -49,11 +48,11 @@ public class AiChatSampleTests
             return ValueTask.FromResult(new ReadResult
             {
                 Result = IOResult.Ok,
-                Data = new ReadOnlySequence<byte>(_prefix.AsMemory(_consumed++, 1))
+                Data = _prefix.AsMemory(_consumed++, 1)
             });
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
             => throw new NotSupportedException();
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => throw new NotSupportedException();
         public ValueTask CloseAsync() => ValueTask.CompletedTask;

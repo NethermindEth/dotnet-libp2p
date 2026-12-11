@@ -151,5 +151,4 @@ public class PubsubE2eTestSetup : E2eTestSetup
             await Task.Delay(1000, cts.Token);
         }
     }
-
 }

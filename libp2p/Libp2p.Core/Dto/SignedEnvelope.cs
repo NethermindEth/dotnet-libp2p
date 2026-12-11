@@ -91,10 +91,12 @@ namespace Nethermind.Libp2p.Core.Dto {
     private readonly static pb::ByteString PublicKeyDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString publicKey_;
-    /// <summary>
-    /// public_key is the public key of the keypair the enclosed payload was
-    /// signed with.
-    /// </summary>
+    /**
+     * <summary>
+     *  public_key is the public key of the keypair the enclosed payload was
+     *  signed with.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString PublicKey {
@@ -121,10 +123,12 @@ namespace Nethermind.Libp2p.Core.Dto {
     private readonly static pb::ByteString PayloadTypeDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString payloadType_;
-    /// <summary>
-    /// payload_type encodes the type of payload, so that it can be deserialized
-    /// deterministically.
-    /// </summary>
+    /**
+     * <summary>
+     *  payload_type encodes the type of payload, so that it can be deserialized
+     *  deterministically.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString PayloadType {
@@ -151,9 +155,11 @@ namespace Nethermind.Libp2p.Core.Dto {
     private readonly static pb::ByteString PayloadDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString payload_;
-    /// <summary>
-    /// payload is the actual payload carried inside this envelope.
-    /// </summary>
+    /**
+     * <summary>
+     *  payload is the actual payload carried inside this envelope.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Payload {
@@ -180,11 +186,13 @@ namespace Nethermind.Libp2p.Core.Dto {
     private readonly static pb::ByteString SignatureDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString signature_;
-    /// <summary>
-    /// signature is the signature produced by the private key corresponding to
-    /// the enclosed public key, over the payload, prefixing a domain string for
-    /// additional security.
-    /// </summary>
+    /**
+     * <summary>
+     *  signature is the signature produced by the private key corresponding to
+     *  the enclosed public key, over the payload, prefixing a domain string for
+     *  additional security.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Signature {

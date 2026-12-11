@@ -14,6 +14,12 @@ public partial class LocalPeer
     public class Session(LocalPeer peer, Activity? activity = null) : ISession
     {
         private static int SessionIdCounter;
+        private PendingDial? _pendingDial;
+
+        internal Session(LocalPeer peer, Activity? activity, PendingDial pendingDial) : this(peer, activity)
+        {
+            _pendingDial = pendingDial;
+        }
 
         public string Id { get; } = Interlocked.Increment(ref SessionIdCounter).ToString();
         public State State { get; } = new();
@@ -71,27 +77,48 @@ public partial class LocalPeer
             token.ThrowIfCancellationRequested();
             CancellationToken connectionToken = ConnectionToken;
             connectionToken.ThrowIfCancellationRequested();
-            TaskCompletionSource<object?> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            using CancellationTokenRegistration registration = token.Register(() => tcs.TrySetCanceled(token));
-            using CancellationTokenRegistration connectionRegistration = connectionToken.Register(() => tcs.TrySetCanceled(connectionToken));
-            lock (_lifecycleLock)
+
+            // Taken before the request is queued, so a refused stream is never requested and the
+            // remote never negotiates it. A protocol checking this inside its own DialAsync would
+            // run only after multistream had already selected it.
+            IDisposable? outboundAllowance = null;
+            if (protocol is IOutboundStreamLimited limited)
             {
-                if (_idleEviction || _disconnection is not null) throw new OperationCanceledException(connectionToken);
-                token.ThrowIfCancellationRequested();
-                connectionToken.ThrowIfCancellationRequested();
-                // Publish before releasing the lock: disconnect sets _disconnection under
-                // this lock, rejecting later dials before draining the queue outside the lock.
-                SubDialRequests.Add(new UpgradeOptions()
+                outboundAllowance = limited.TryAcquireOutboundStream(peer, State.RemotePeerId);
+                if (outboundAllowance is null)
                 {
-                    CompletionSource = tcs,
-                    SelectedProtocol = protocol,
-                    Argument = argument,
-                    CancellationToken = token
-                });
-                _applicationOperations++;
+                    throw new ProtocolBusyException(limited.DescribeOutboundRefusal(State.RemotePeerId));
+                }
             }
-            try { return await tcs.Task; }
-            finally { lock (_lifecycleLock) EndApplicationOperation(); }
+
+            try
+            {
+                TaskCompletionSource<object?> tcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                using CancellationTokenRegistration registration = token.Register(() => tcs.TrySetCanceled(token));
+                using CancellationTokenRegistration connectionRegistration = connectionToken.Register(() => tcs.TrySetCanceled(connectionToken));
+                lock (_lifecycleLock)
+                {
+                    if (_idleEviction || _disconnection is not null) throw new OperationCanceledException(connectionToken);
+                    token.ThrowIfCancellationRequested();
+                    connectionToken.ThrowIfCancellationRequested();
+                    // Publish before releasing the lock: disconnect sets _disconnection under
+                    // this lock, rejecting later dials before draining the queue outside the lock.
+                    SubDialRequests.Add(new UpgradeOptions()
+                    {
+                        CompletionSource = tcs,
+                        SelectedProtocol = protocol,
+                        Argument = argument,
+                        CancellationToken = token
+                    });
+                    _applicationOperations++;
+                }
+                try { return await tcs.Task; }
+                finally { lock (_lifecycleLock) EndApplicationOperation(); }
+            }
+            finally
+            {
+                outboundAllowance?.Dispose();
+            }
         }
 
 
@@ -282,12 +309,17 @@ public partial class LocalPeer
             lock (peer.Sessions)
                 lock (_lifecycleLock)
                 {
-                    if (peer._disposal is not null || _disconnection is not null || _deadlineExpired || DuplicateSessionFailure is not null) return false;
+                    // A transport can finish setup after the shared dial expires but before its own token is canceled.
+                    if (peer._disposal is not null || _disconnection is not null || _deadlineExpired ||
+                        DuplicateSessionFailure is not null || _pendingDial?.ConnectionCancellation.IsCancellationRequested == true) return false;
                     _deadlineStage = 3;
                     _deadline?.Dispose();
                     _deadline = null;
                     if (_applicationOperations == 0) _idleSince = peer.Clock.GetTimestamp();
-                    return ConnectedTcs.TrySetResult();
+                    if (_pendingDial is not { } pendingDial) return ConnectedTcs.TrySetResult();
+                    if (!pendingDial.TrySetConnected(this)) return false;
+                    _pendingDial = null;
+                    return true;
                 }
         }
 
@@ -300,6 +332,7 @@ public partial class LocalPeer
             {
                 if (_disconnection is not null) return _disconnection.Task;
                 _disconnection = disconnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _pendingDial = null;
                 _deadlineStage = 3;
                 _deadline?.Dispose();
                 _deadline = null;

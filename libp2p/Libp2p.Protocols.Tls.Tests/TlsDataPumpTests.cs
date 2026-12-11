@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
@@ -17,29 +16,28 @@ public class TlsDataPumpTests
     [TestCase(1)]
     [TestCase(2)]
     [TestCase(3)]
-    public async Task DeliversWritesOfEverySegmentLayoutUnchanged(int segments)
+    public async Task DeliversConsecutiveWritesUnchanged(int writes)
     {
         await using TlsPair pair = await TlsPair.StartAsync();
         byte[] expected = new byte[100_000];
-        new Random(segments).NextBytes(expected);
-        ReadOnlySequence<byte> data = new(expected.AsMemory(0, expected.Length / segments).ToArray());
-        int offset = expected.Length / segments;
-        for (int i = 1; i < segments; i++)
-        {
-            int end = i == segments - 1 ? expected.Length : offset + expected.Length / segments;
-            data = data.Append(expected.AsMemory(offset, end - offset).ToArray());
-            offset = end;
-        }
+        new Random(writes).NextBytes(expected);
 
         Task<IOResult> write = Task.Run(async () =>
         {
-            IOResult result = await pair.Sender.WriteAsync(data);
-            return result == IOResult.Ok ? await pair.Sender.WriteEofAsync() : result;
+            int offset = 0;
+            for (int i = 0; i < writes; i++)
+            {
+                int end = i == writes - 1 ? expected.Length : offset + expected.Length / writes;
+                IOResult result = await pair.Sender.WriteAsync(expected.AsMemory(offset, end - offset));
+                if (result != IOResult.Ok) return result;
+                offset = end;
+            }
+            return await pair.Sender.WriteEofAsync();
         });
         List<byte> received = [];
         while (true)
         {
-            ReadResult read = await pair.Receiver.ReadAsync(0, ReadBlockingMode.WaitAny).AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+            using ReadResult read = await pair.Receiver.ReadAsync(0, ReadBlockingMode.WaitAny).AsTask().WaitAsync(TimeSpan.FromSeconds(15));
             if (read.Result != IOResult.Ok) break;
             received.AddRange(read.Data.ToArray());
         }
@@ -54,8 +52,8 @@ public class TlsDataPumpTests
         await using TlsPair pair = await TlsPair.StartAsync();
         byte[] payload = new byte[8 * 1024];
 
-        ValueTask<IOResult> write = pair.Sender.WriteAsync(new ReadOnlySequence<byte>(payload));
-        using ReadResult received = await pair.Receiver.ReadOwnedAsync(0, ReadBlockingMode.WaitAny).AsTask().WaitAsync(TimeSpan.FromSeconds(15));
+        ValueTask<IOResult> write = pair.Sender.WriteAsync(payload);
+        using ReadResult received = await pair.Receiver.ReadAsync(0, ReadBlockingMode.WaitAny).AsTask().WaitAsync(TimeSpan.FromSeconds(15));
         Assert.That(received.OrThrow().Length, Is.EqualTo(payload.Length));
         Assert.That(received.IsOwned, Is.True);
         Assert.That(await write.AsTask().WaitAsync(TimeSpan.FromSeconds(15)), Is.EqualTo(IOResult.Ok));

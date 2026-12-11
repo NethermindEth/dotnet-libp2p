@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Reflection;
 
 namespace Nethermind.Libp2p.Core.Tests;
@@ -52,7 +51,7 @@ public class ChannelModelFuzzTests
         // on the same rendezvous would pair up instead of both parking.
         // The parked write counts as pending outbound work, so closing must
         // abort the parked reader (not end it).
-        Task<IOResult> parkedWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 9 })).AsTask();
+        Task<IOResult> parkedWrite = channel.WriteAsync(new byte[] { 9 }).AsTask();
         Task<ReadResult> parkedRead = channel.ReadAsync(1).AsTask();
         await Task.Delay(50);
         await channel.CloseAsync();
@@ -89,7 +88,7 @@ public class ChannelModelFuzzTests
         Channel channel = new();
         Task<ReadResult> read = channel.ReadAsync(2).AsTask();
         await Task.Delay(50);
-        Task<IOResult> write = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 7, 8 })).AsTask();
+        Task<IOResult> write = channel.Reverse.WriteAsync(new byte[] { 7, 8 }).AsTask();
 
         Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(), Is.EqualTo(new byte[] { 7, 8 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -106,7 +105,7 @@ public class ChannelModelFuzzTests
 
         Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(5))).Result, Is.EqualTo(IOResult.Cancelled));
 
-        Task<IOResult> write = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 3 })).AsTask();
+        Task<IOResult> write = channel.Reverse.WriteAsync(new byte[] { 3 }).AsTask();
         Assert.That((await channel.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 3 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -116,7 +115,7 @@ public class ChannelModelFuzzTests
     public async Task Race_ParkedWrite_Close_AbortsWrite()
     {
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1 }).AsTask();
         await Task.Delay(50);
         await channel.CloseAsync();
 
@@ -130,7 +129,7 @@ public class ChannelModelFuzzTests
     {
         // An undelivered write preserves the abort cause, just like reads and EOF.
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1 }).AsTask();
         await Task.Delay(50);
         await channel.AbortAsync();
 
@@ -141,7 +140,7 @@ public class ChannelModelFuzzTests
     public async Task Race_ParkedWrite_MatchingRead_CompletesRendezvous()
     {
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 4, 5 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 4, 5 }).AsTask();
         await Task.Delay(50);
         Task<ReadResult> read = channel.Reverse.ReadAsync(2).AsTask();
 
@@ -155,13 +154,13 @@ public class ChannelModelFuzzTests
     {
         Channel channel = new();
         using CancellationTokenSource cancel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), token: cancel.Token).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1 }, token: cancel.Token).AsTask();
         await Task.Delay(50);
         cancel.Cancel();
 
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Cancelled));
 
-        Task<IOResult> write2 = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 })).AsTask();
+        Task<IOResult> write2 = channel.WriteAsync(new byte[] { 2 }).AsTask();
         Assert.That((await channel.Reverse.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 2 }));
         Assert.That(await write2.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -171,7 +170,7 @@ public class ChannelModelFuzzTests
     public async Task Race_ParkedEofBehindParkedWrite_AbortsOnClose()
     {
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1 }).AsTask();
         await Task.Delay(50);
         Task<IOResult> eof = channel.WriteEofAsync().AsTask();
         await Task.Delay(50);
@@ -187,8 +186,8 @@ public class ChannelModelFuzzTests
     {
         Channel channel = new();
         using CancellationTokenSource cancel = new();
-        Task<IOResult> first = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), cancel.Token).AsTask();
-        Task<IOResult> queued = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2 })).AsTask();
+        Task<IOResult> first = channel.WriteAsync(new byte[] { 1 }, cancel.Token).AsTask();
+        Task<IOResult> queued = channel.WriteAsync(new byte[] { 2 }).AsTask();
         Assert.That(first.IsCompleted, Is.False);
         Assert.That(queued.IsCompleted, Is.False);
         Assert.That(((Channel.ReaderWriter)channel.Writer).TryWriteEof(), Is.False);
@@ -228,7 +227,7 @@ public class ChannelModelFuzzTests
             await Task.WhenAll(first, queued).WaitAsync(TimeSpan.FromSeconds(5));
         }
 
-        ReadResult read = await channel.Reverse.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        using ReadResult read = await channel.Reverse.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
         Assert.That(read.Result, Is.EqualTo(IOResult.Aborted));
         Assert.That(read.Data.IsEmpty, Is.True);
     }
@@ -239,9 +238,9 @@ public class ChannelModelFuzzTests
         Channel channel = new();
         Assert.That(await channel.WriteEofAsync(), Is.EqualTo(IOResult.Ok));
         // Even with (undeliverable) payload: the EOF check precedes the buffer check.
-        Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2, 3 })),
+        Assert.That(await channel.WriteAsync(new byte[] { 1, 2, 3 }),
             Is.EqualTo(IOResult.Ended));
-        Assert.That(await channel.WriteAsync(ReadOnlySequence<byte>.Empty), Is.EqualTo(IOResult.Ended));
+        Assert.That(await channel.WriteAsync(ReadOnlyMemory<byte>.Empty), Is.EqualTo(IOResult.Ended));
         Assert.That(await channel.WriteEofAsync(), Is.EqualTo(IOResult.Ended));
     }
 
@@ -251,13 +250,13 @@ public class ChannelModelFuzzTests
         // DoNotWait sizes like WaitAny (min of request and buffer) and never
         // parks for the remainder: with partial data it returns what there is.
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1 }).AsTask();
         Assert.That((await channel.Reverse.ReadAsync(5, ReadBlockingMode.DoNotWait)
             .AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 1 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
 
-        Task<IOResult> rest = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 2, 3, 4, 5, 6 })).AsTask();
+        Task<IOResult> rest = channel.WriteAsync(new byte[] { 2, 3, 4, 5, 6 }).AsTask();
         Assert.That((await channel.Reverse.ReadAsync(5).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 2, 3, 4, 5, 6 }));
         Assert.That(await rest.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -275,7 +274,7 @@ public class ChannelModelFuzzTests
         // lands, because WaitAll callers require exact lengths and could not
         // use a short read. The taken bytes are discarded with the read.
         Channel channel = new();
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 1, 2 }).AsTask();
         Task<ReadResult> partial = channel.Reverse.ReadAsync(5).AsTask();
         await Task.Delay(100);
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -294,7 +293,7 @@ public class ChannelModelFuzzTests
         // and the channel stays usable.
         Channel channel = new();
         using CancellationTokenSource cancel = new();
-        Task<IOResult> parked = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 }), cancel.Token).AsTask();
+        Task<IOResult> parked = channel.WriteAsync(new byte[] { 1, 2 }, cancel.Token).AsTask();
         await Task.Delay(50);
         cancel.Cancel();
         Assert.That(await parked.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Cancelled));
@@ -303,7 +302,7 @@ public class ChannelModelFuzzTests
         Task<ReadResult> read = channel.Reverse.ReadAsync(2).AsTask();
         await Task.Delay(100);
         Assert.That(read.IsCompleted, Is.False, "Rolled-back bytes must not be deliverable.");
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 3, 4 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 3, 4 }).AsTask();
         Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 3, 4 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -314,7 +313,7 @@ public class ChannelModelFuzzTests
     {
         Channel channel = new();
         using CancellationTokenSource cancel = new();
-        Task<IOResult> parked = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 }), cancel.Token).AsTask();
+        Task<IOResult> parked = channel.WriteAsync(new byte[] { 1, 2 }, cancel.Token).AsTask();
         await Task.Delay(50);
         cancel.Cancel();
         Assert.That(await parked.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Cancelled));
@@ -335,7 +334,7 @@ public class ChannelModelFuzzTests
         {
             Channel channel = new();
             using CancellationTokenSource cancel = new();
-            Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 7, 8 }), cancel.Token).AsTask();
+            Task<IOResult> write = channel.WriteAsync(new byte[] { 7, 8 }, cancel.Token).AsTask();
             Task<ReadResult> read = channel.Reverse.ReadAsync(2).AsTask();
             cancel.Cancel();
             IOResult writeResult = await write.WaitAsync(TimeSpan.FromSeconds(5));
@@ -348,7 +347,7 @@ public class ChannelModelFuzzTests
             else
             {
                 await channel.CloseAsync();
-                ReadResult readResult = await read.WaitAsync(TimeSpan.FromSeconds(5));
+                using ReadResult readResult = await read.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.That(readResult.Result, Is.AnyOf(IOResult.Ok, IOResult.Ended), $"iter {i}");
                 if (readResult.Result == IOResult.Ok)
                 {
@@ -372,7 +371,7 @@ public class ChannelModelFuzzTests
     public async Task TryWriteEof_BusyReturnsFalse()
     {
         Channel channel = new();
-        Task<IOResult> parked = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> parked = channel.WriteAsync(new byte[] { 1 }).AsTask();
         await Task.Delay(50);
         // The write lock is held by the parked write: no state changes.
         Assert.That(((Channel.ReaderWriter)channel.Writer).TryWriteEof(), Is.False);
@@ -389,7 +388,7 @@ public class ChannelModelFuzzTests
         cancel.Cancel();
         Assert.That(await readerWriter.CanReadAsync(cancel.Token), Is.EqualTo(IOResult.Cancelled));
         // Channel still usable afterwards.
-        Task<IOResult> write = readerWriter.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).AsTask();
+        Task<IOResult> write = readerWriter.WriteAsync(new byte[] { 1 }).AsTask();
         Assert.That((await readerWriter.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 1 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -411,7 +410,7 @@ public class ChannelModelFuzzTests
             .GetField("_canRead", flags)!.GetValue(writer.Inner)!;
 
         Task<IOResult> write = channel.WriteAsync(
-            new ReadOnlySequence<byte>(new byte[] { 1 }), cancel.Token).AsTask();
+            new byte[] { 1 }, cancel.Token).AsTask();
         try
         {
             // Simulate a reader that claimed the signal but has not acknowledged.
@@ -438,7 +437,7 @@ public class ChannelModelFuzzTests
         Channel channel = new();
         using CancellationTokenSource cancel = new();
         Task<IOResult> write = channel.WriteAsync(
-            new ReadOnlySequence<byte>(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), cancel.Token).AsTask();
+            new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, cancel.Token).AsTask();
         Assert.That((await channel.Reverse.ReadAsync(3).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 1, 2, 3 }));
         cancel.Cancel();
@@ -467,7 +466,7 @@ public class ChannelModelFuzzTests
             Channel channel = new();
             using CancellationTokenSource cancel = new();
             Task<IOResult> write = channel.WriteAsync(
-                new ReadOnlySequence<byte>(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), cancel.Token).AsTask();
+                new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, cancel.Token).AsTask();
             Assert.That((await channel.Reverse.ReadAsync(3).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
                 Is.EqualTo(new byte[] { 1, 2, 3 }));
             cancel.Cancel();
@@ -513,7 +512,7 @@ public class ChannelModelFuzzTests
         Channel channel = new();
         using CancellationTokenSource cancel = new();
         Task<IOResult> write = channel.WriteAsync(
-            new ReadOnlySequence<byte>(new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }), cancel.Token).AsTask();
+            new byte[] { 1, 2, 3, 4, 5, 6, 7, 8 }, cancel.Token).AsTask();
         Assert.That((await channel.Reverse.ReadAsync(3).AsTask().WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 1, 2, 3 }));
         cancel.Cancel();
@@ -529,22 +528,22 @@ public class ChannelModelFuzzTests
     }
 
     [Test]
-    public async Task MultiSegmentPublish_SpanningReadPreservesBytes()
+    public async Task SpanningRead_OutgrowsItsJoinedStorageAndPreservesBytes()
     {
-        // The FIRST take itself is multi-segment, so the spanning read must
-        // walk the segment copy path when a later take completes it.
+        // The first take is kept as published. Every later take is copied behind it,
+        // so ten takes outgrow the joined storage more than once.
         Channel.ReaderWriter readerWriter = new();
-        Task<ReadResult> read = readerWriter.ReadAsync(6).AsTask();
-        MemorySegment<byte> firstSegment = new(new byte[] { 2, 3 });
-        MemorySegment<byte> lastSegment = firstSegment.Append(new byte[] { 4, 5 });
-        Task<IOResult> firstWrite = readerWriter.WriteAsync(
-            new ReadOnlySequence<byte>(firstSegment, 0, lastSegment, 2)).AsTask();
-        Task<IOResult> secondWrite = readerWriter.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 6, 7 })).AsTask();
+        byte[] expected = Enumerable.Range(0, 100).Select(i => (byte)(i * 7)).ToArray();
+        Task<ReadResult> read = readerWriter.ReadAsync(expected.Length).AsTask();
+        for (int offset = 0; offset < expected.Length; offset += 10)
+        {
+            Assert.That(await readerWriter.WriteAsync(expected.AsMemory(offset, 10)).AsTask().WaitAsync(TimeSpan.FromSeconds(5)),
+                Is.EqualTo(IOResult.Ok));
+        }
 
-        Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
-            Is.EqualTo(new byte[] { 2, 3, 4, 5, 6, 7 }));
-        Assert.That(await firstWrite.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
-        Assert.That(await secondWrite.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
+        using ReadResult result = await read.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(result.IsOwned, Is.True);
+        Assert.That(result.Data.ToArray(), Is.EqualTo(expected));
     }
 
     [Test]
@@ -562,7 +561,7 @@ public class ChannelModelFuzzTests
         Task<ReadResult> parked = channel.ReadAsync(0, ReadBlockingMode.WaitAny).AsTask();
         await Task.Delay(100);
         Assert.That(parked.IsCompleted, Is.False, "WaitAny length-0 read on empty channel must park.");
-        Task<IOResult> write = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 9, 9, 9 })).AsTask();
+        Task<IOResult> write = channel.Reverse.WriteAsync(new byte[] { 9, 9, 9 }).AsTask();
         Assert.That((await parked.WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(),
             Is.EqualTo(new byte[] { 9, 9, 9 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
@@ -572,7 +571,7 @@ public class ChannelModelFuzzTests
     public async Task ZeroLengthRead_DoNotWaitReportsEmpty()
     {
         Channel channel = new();
-        ReadResult empty = await channel.ReadAsync(0, ReadBlockingMode.DoNotWait);
+        using ReadResult empty = await channel.ReadAsync(0, ReadBlockingMode.DoNotWait);
         Assert.That(empty.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(empty.Data.ToArray(), Is.Empty);
     }
@@ -591,12 +590,12 @@ public class ChannelModelFuzzTests
     public async Task ZeroLengthWrite_DoesNotDisturbFraming()
     {
         Channel channel = new();
-        Assert.That(await channel.WriteAsync(ReadOnlySequence<byte>.Empty), Is.EqualTo(IOResult.Ok));
+        Assert.That(await channel.WriteAsync(ReadOnlyMemory<byte>.Empty), Is.EqualTo(IOResult.Ok));
         // No signal was produced: a read still parks until real data arrives.
         Task<ReadResult> read = channel.Reverse.ReadAsync(1).AsTask();
         await Task.Delay(100);
         Assert.That(read.IsCompleted, Is.False);
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 5 })).AsTask();
+        Task<IOResult> write = channel.WriteAsync(new byte[] { 5 }).AsTask();
         Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(5))).Data.ToArray(), Is.EqualTo(new byte[] { 5 }));
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
     }
@@ -610,7 +609,7 @@ public class ChannelModelFuzzTests
         Channel channel = new();
         for (int i = 0; i < 50; i++)
         {
-            Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { (byte)i })).AsTask();
+            Task<IOResult> write = channel.WriteAsync(new byte[] { (byte)i }).AsTask();
             Assert.That((await channel.Reverse.ReadAsync(0, ReadBlockingMode.WaitAll)
                 .AsTask().WaitAsync(TimeSpan.FromSeconds(2))).Data.ToArray(), Is.Empty);
             Assert.That((await channel.Reverse.ReadAsync(1).AsTask().WaitAsync(TimeSpan.FromSeconds(2))).Data.ToArray(),
@@ -627,7 +626,7 @@ public class ChannelModelFuzzTests
         Channel channel = new();
         Task<ReadResult> read = channel.ReadAsync(int.MaxValue).AsTask();
         await Task.Delay(50);
-        Task<IOResult> write = channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1, 2 })).AsTask();
+        Task<IOResult> write = channel.Reverse.WriteAsync(new byte[] { 1, 2 }).AsTask();
         Assert.That(await write.WaitAsync(TimeSpan.FromSeconds(5)), Is.EqualTo(IOResult.Ok));
         await channel.CloseAsync();
         Assert.That((await read.WaitAsync(TimeSpan.FromSeconds(5))).Result, Is.EqualTo(IOResult.Aborted));
@@ -685,12 +684,12 @@ public class ChannelModelFuzzTests
         Task<byte[]> consumeB = ConsumeExactAsync(channel, allB.Length, timeout.Token);
         foreach (byte[] chunk in chunksA)
         {
-            Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(chunk), timeout.Token),
+            Assert.That(await channel.WriteAsync(chunk, timeout.Token),
                 Is.EqualTo(IOResult.Ok), $"seed {seed}");
         }
         foreach (byte[] chunk in chunksB)
         {
-            Assert.That(await channel.Reverse.WriteAsync(new ReadOnlySequence<byte>(chunk), timeout.Token),
+            Assert.That(await channel.Reverse.WriteAsync(chunk, timeout.Token),
                 Is.EqualTo(IOResult.Ok), $"seed {seed}");
         }
         Assert.That(await consumeA.WaitAsync(timeout.Token), Is.EqualTo(allA), $"seed {seed}");
@@ -703,7 +702,7 @@ public class ChannelModelFuzzTests
                 // Open channel stays live: prove both directions still transfer.
                 byte[] ping = [(byte)(seed % 250 + 1)];
                 Task<IOResult> pingWrite =
-                    channel.WriteAsync(new ReadOnlySequence<byte>(ping), timeout.Token).AsTask();
+                    channel.WriteAsync(ping, timeout.Token).AsTask();
                 Assert.That((await channel.Reverse.ReadAsync(1, token: timeout.Token).OrThrow()).ToArray(),
                     Is.EqualTo(ping), $"seed {seed}");
                 Assert.That(await pingWrite.WaitAsync(timeout.Token), Is.EqualTo(IOResult.Ok));
@@ -725,7 +724,7 @@ public class ChannelModelFuzzTests
                     Is.EqualTo(IOResult.Ended), $"seed {seed}");
                 Assert.That((await channel.Reverse.ReadAsync(1, token: timeout.Token)).Result,
                     Is.EqualTo(IOResult.Ended), $"seed {seed}");
-                Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 }), timeout.Token),
+                Assert.That(await channel.WriteAsync(new byte[] { 1 }, timeout.Token),
                     Is.EqualTo(IOResult.Ended), $"seed {seed}");
                 break;
             default:
@@ -783,7 +782,7 @@ public class ChannelModelFuzzTests
             {
                 byte[] slice = new byte[size];
                 sentBytes.AsSpan(offset, size).CopyTo(slice);
-                IOResult result = await channel.WriteAsync(new ReadOnlySequence<byte>(slice), timeout.Token);
+                IOResult result = await channel.WriteAsync(slice, timeout.Token);
                 if (result != IOResult.Ok)
                 {
                     return;
@@ -795,7 +794,7 @@ public class ChannelModelFuzzTests
         {
             while (true)
             {
-                ReadResult read = await channel.Reverse.ReadAsync(65536, ReadBlockingMode.WaitAny, token: timeout.Token);
+                using ReadResult read = await channel.Reverse.ReadAsync(65536, ReadBlockingMode.WaitAny, token: timeout.Token);
                 if (read.Result != IOResult.Ok)
                 {
                     return;
@@ -838,9 +837,9 @@ public class ChannelModelFuzzTests
         int offset = 0;
         while (offset < total)
         {
-            ReadOnlySequence<byte> chunk = await reader.ReadAsync(total - offset, token: token).OrThrow();
-            chunk.CopyTo(collected.AsSpan(offset));
-            offset += (int)chunk.Length;
+            ReadOnlyMemory<byte> chunk = await reader.ReadAsync(total - offset, token: token).OrThrow();
+            chunk.CopyTo(collected.AsMemory(offset));
+            offset += chunk.Length;
         }
         return collected;
     }

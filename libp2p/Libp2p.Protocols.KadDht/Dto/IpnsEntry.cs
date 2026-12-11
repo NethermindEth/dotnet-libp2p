@@ -42,10 +42,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
 
   }
   #region Messages
-  /// <summary>
-  /// IpnsEntry per https://specs.ipfs.tech/ipns/ipns-record/
-  /// Compatible with go-libp2p, js-libp2p, rust-libp2p
-  /// </summary>
+  /**
+   * <summary>
+   *  IpnsEntry per https://specs.ipfs.tech/ipns/ipns-record/
+   *  Compatible with go-libp2p, js-libp2p, rust-libp2p
+   * </summary>
+   */
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class IpnsEntry : pb::IMessage<IpnsEntry>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
@@ -106,9 +108,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString ValueDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString value_;
-    /// <summary>
-    /// value is the value this record is storing (e.g., /ipfs/Qm... path)
-    /// </summary>
+    /**
+     * <summary>
+     *  value is the value this record is storing (e.g., /ipfs/Qm... path)
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Value {
@@ -135,9 +139,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString SignatureV1DefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString signatureV1_;
-    /// <summary>
-    /// signatureV1 is a legacy RSA signature (deprecated in v2, kept for backward compat)
-    /// </summary>
+    /**
+     * <summary>
+     *  signatureV1 is a legacy RSA signature (deprecated in v2, kept for backward compat)
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString SignatureV1 {
@@ -164,9 +170,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static global::Nethermind.Libp2P.Protocols.KadDht.Dto.IpnsEntry.Types.ValidityType ValidityTypeDefaultValue = global::Nethermind.Libp2P.Protocols.KadDht.Dto.IpnsEntry.Types.ValidityType.Eol;
 
     private global::Nethermind.Libp2P.Protocols.KadDht.Dto.IpnsEntry.Types.ValidityType validityType_;
-    /// <summary>
-    /// validityType specifies the type of validity check (currently only EOL)
-    /// </summary>
+    /**
+     * <summary>
+     *  validityType specifies the type of validity check (currently only EOL)
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Nethermind.Libp2P.Protocols.KadDht.Dto.IpnsEntry.Types.ValidityType ValidityType {
@@ -194,9 +202,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString ValidityDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString validity_;
-    /// <summary>
-    /// validity contains the data for the validity type (RFC 3339 datetime for EOL)
-    /// </summary>
+    /**
+     * <summary>
+     *  validity contains the data for the validity type (RFC 3339 datetime for EOL)
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Validity {
@@ -223,9 +233,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static ulong SequenceDefaultValue = 0UL;
 
     private ulong sequence_;
-    /// <summary>
-    /// sequence is a monotonically increasing counter for ordering records
-    /// </summary>
+    /**
+     * <summary>
+     *  sequence is a monotonically increasing counter for ordering records
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong Sequence {
@@ -253,9 +265,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static ulong TtlDefaultValue = 0UL;
 
     private ulong ttl_;
-    /// <summary>
-    /// ttl is a hint for how long the record should be cached (nanoseconds)
-    /// </summary>
+    /**
+     * <summary>
+     *  ttl is a hint for how long the record should be cached (nanoseconds)
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong Ttl {
@@ -283,9 +297,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString PubKeyDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString pubKey_;
-    /// <summary>
-    /// pubKey is the public key of the author (may be omitted if extractable from IPNS key)
-    /// </summary>
+    /**
+     * <summary>
+     *  pubKey is the public key of the author (may be omitted if extractable from IPNS key)
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString PubKey {
@@ -312,9 +328,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString SignatureV2DefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString signatureV2_;
-    /// <summary>
-    /// signatureV2 is the v2 signature over the CBOR-encoded "data" field
-    /// </summary>
+    /**
+     * <summary>
+     *  signatureV2 is the v2 signature over the CBOR-encoded "data" field
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString SignatureV2 {
@@ -341,10 +359,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString DataDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString data_;
-    /// <summary>
-    /// data is the CBOR-encoded payload: { Value, Validity, ValidityType, Sequence, TTL }
-    /// Used for v2 signature verification
-    /// </summary>
+    /**
+     * <summary>
+     *  data is the CBOR-encoded payload: { Value, Validity, ValidityType, Sequence, TTL }
+     *  Used for v2 signature verification
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Data {
@@ -703,9 +723,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static partial class Types {
       public enum ValidityType {
-        /// <summary>
-        /// Setting an EOL says "this record is valid until..."
-        /// </summary>
+        /**
+         * <summary>
+         *  Setting an EOL says "this record is valid until..."
+         * </summary>
+         */
         [pbr::OriginalName("EOL")] Eol = 0,
       }
 

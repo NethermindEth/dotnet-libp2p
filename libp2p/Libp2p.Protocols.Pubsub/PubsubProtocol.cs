@@ -42,7 +42,7 @@ public abstract class PubsubProtocol : ISessionProtocol
 
         TaskCompletionSource dialTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         PubsubRouter.PubsubPeer? peer = router.OutboundConnection(context.State.RemoteAddress, Id, dialTcs.Task,
-            (bytes, token) => channel.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(bytes), token),
+            (bytes, token) => channel.WriteAsync(bytes, token),
             channel.AbortAsync, context.DisconnectAsync, context.Direction);
         if (peer is null)
         {

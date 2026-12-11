@@ -40,7 +40,9 @@ public sealed class ManualTimeProvider : TimeProvider
             _elapsed += elapsed;
             expired = _timers.Where(t => !t.Disposed && t.Due <= _elapsed).ToList();
             foreach (var timer in expired)
-                timer.Due = timer.Period == Timeout.InfiniteTimeSpan ? null : _elapsed + timer.Period;
+                timer.Due = timer.Period == Timeout.InfiniteTimeSpan || timer.Period == TimeSpan.Zero
+                    ? null
+                    : _elapsed + timer.Period;
         }
         foreach (var timer in expired) timer.Callback(timer.State);
     }

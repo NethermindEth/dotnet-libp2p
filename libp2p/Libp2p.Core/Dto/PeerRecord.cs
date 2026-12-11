@@ -305,9 +305,11 @@ namespace Nethermind.Libp2p.Core.Dto {
     private readonly static pb::ByteString PeerIdDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString peerId_;
-    /// <summary>
-    /// peer_id contains a libp2p peer id in its binary representation.
-    /// </summary>
+    /**
+     * <summary>
+     *  peer_id contains a libp2p peer id in its binary representation.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString PeerId {
@@ -334,9 +336,11 @@ namespace Nethermind.Libp2p.Core.Dto {
     private readonly static ulong SeqDefaultValue = 0UL;
 
     private ulong seq_;
-    /// <summary>
-    /// seq contains a monotonically-increasing sequence counter to order PeerRecords in time.
-    /// </summary>
+    /**
+     * <summary>
+     *  seq contains a monotonically-increasing sequence counter to order PeerRecords in time.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong Seq {
@@ -364,9 +368,11 @@ namespace Nethermind.Libp2p.Core.Dto {
     private static readonly pb::FieldCodec<global::Nethermind.Libp2p.Core.Dto.AddressInfo> _repeated_addresses_codec
         = pb::FieldCodec.ForMessage(26, global::Nethermind.Libp2p.Core.Dto.AddressInfo.Parser);
     private readonly pbc::RepeatedField<global::Nethermind.Libp2p.Core.Dto.AddressInfo> addresses_ = new pbc::RepeatedField<global::Nethermind.Libp2p.Core.Dto.AddressInfo>();
-    /// <summary>
-    /// addresses is a list of public listen addresses for the peer.
-    /// </summary>
+    /**
+     * <summary>
+     *  addresses is a list of public listen addresses for the peer.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pbc::RepeatedField<global::Nethermind.Libp2p.Core.Dto.AddressInfo> Addresses {

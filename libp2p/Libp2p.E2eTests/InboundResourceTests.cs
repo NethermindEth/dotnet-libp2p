@@ -67,7 +67,11 @@ public class InboundResourceTests
         {
             Assert.That(protocol.InboundLimit, Is.Not.Null, protocol.Id);
             Assert.That(protocol.InboundLimit!.MaxConcurrent, Is.EqualTo(512), protocol.Id);
-            Assert.That(protocol.InboundLimit.MaxPerPeer, Is.EqualTo(64), protocol.Id);
+            // Ping states its own number per peer; everything else carries the generic allowance.
+            bool isPing = protocol.Protocol is PingProtocol;
+            Assert.That(protocol.InboundLimit.MaxPerPeer, Is.EqualTo(isPing ? 2 : 64), protocol.Id);
+            // Two is only safe counted per pair; see BuiltInProtocolLimits.Ping.
+            Assert.That(protocol.InboundLimit.PerLocalPeer, Is.EqualTo(isPing), protocol.Id);
         }
         ProtocolRef[] pubsub = protocols.Where(p => p.Protocol is PubsubProtocol).ToArray();
         Assert.That(pubsub, Has.Length.EqualTo(5));
@@ -395,7 +399,7 @@ public class InboundResourceTests
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task DialAsync(IChannel channel, ISessionContext context)
         {
-            await channel.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(new byte[32]), context.Token);
+            await channel.WriteAsync(new byte[32], context.Token);
             await channel.ReadAsync(32, token: context.Token).OrThrow();
             Entered.TrySetResult();
             await Release.Task.WaitAsync(context.Token);

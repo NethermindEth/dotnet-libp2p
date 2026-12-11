@@ -3,7 +3,6 @@
 
 using Multiformats.Address;
 using Nethermind.Libp2p.Core.Discovery;
-using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -36,7 +35,7 @@ public class PubsubSessionFailureTests
         {
             await new GossipsubProtocolV12(router).ListenAsync(channel, context).WaitAsync(TestContext.CurrentContext.CancellationToken);
             await channel.CompleteProtocolAsync();
-            ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
+            using ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
             Assert.That(remote.Result, Is.EqualTo(IOResult.Aborted));
         }
         finally
@@ -70,7 +69,7 @@ public class PubsubSessionFailureTests
             await listen.WaitAsync(TestContext.CurrentContext.CancellationToken);
             await channel.CompleteProtocolAsync();
 
-            ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
+            using ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
             Assert.That(remote.Result, Is.EqualTo(outboundClosed ? IOResult.Aborted : IOResult.Ended));
         }
         finally
@@ -122,7 +121,7 @@ public class PubsubSessionFailureTests
             return new(_read.Task);
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => throw new NotSupportedException();
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => throw new NotSupportedException();
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => throw new NotSupportedException();
         public ValueTask CloseAsync() => AbortAsync();
         public ValueTask AbortAsync()
@@ -451,7 +450,7 @@ public class PubsubSessionFailureTests
             }
             else
             {
-                await channel.Reverse().WriteAsync(new ReadOnlySequence<byte>(frame), cts.Token);
+                await channel.Reverse().WriteAsync(frame, cts.Token);
             }
             await listen.WaitAsync(cts.Token);
             outboundClosed.TrySetResult();

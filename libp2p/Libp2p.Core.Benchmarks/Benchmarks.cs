@@ -1,5 +1,4 @@
 using BenchmarkDotNet.Attributes;
-using System.Buffers;
 
 namespace Nethermind.Libp2p.Core.Benchmarks;
 
@@ -42,7 +41,7 @@ public class ChannelsBenchmark
             for (int i = 0; i < TotalSize; i += PacketSize)
             {
                 byte[] array = new byte[PacketSize];
-                await chan.WriteAsync(new ReadOnlySequence<byte>(array.AsMemory()));
+                await chan.WriteAsync(array.AsMemory());
             }
         });
 
