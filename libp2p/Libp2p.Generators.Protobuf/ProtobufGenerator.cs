@@ -10,15 +10,24 @@ namespace Nethermind.Libp2p.Generators.Protobuf;
 [Generator]
 public class ProtobufGenerator : ISourceGenerator
 {
+    private static readonly DiagnosticDescriptor GenerationFailed = new(
+        id: "LIBP2P001",
+        title: "Protobuf generation failed",
+        messageFormat: "Protobuf generation failed for '{0}': {1}",
+        category: "Protobuf",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
     private string? _protocLocation;
 
     public void Execute(GeneratorExecutionContext context)
     {
-        try
+        foreach (AdditionalText file in context.AdditionalFiles)
         {
-            foreach (AdditionalText file in context.AdditionalFiles)
+            string failure;
+            try
             {
-                Process cmd = new();
+                using Process cmd = new();
                 cmd.StartInfo.RedirectStandardError = true;
                 cmd.StartInfo.FileName = _protocLocation;
                 cmd.StartInfo.UseShellExecute = false;
@@ -26,18 +35,22 @@ public class ProtobufGenerator : ISourceGenerator
                 cmd.StartInfo.WorkingDirectory = Path.GetDirectoryName(file.Path);
                 cmd.StartInfo.Arguments = $"-I=. --csharp_out=. \"{Path.GetFileName(file.Path)}\"";
                 cmd.Start();
+                string errorLogs = cmd.StandardError.ReadToEnd();
                 cmd.WaitForExit();
-                if (cmd.ExitCode != 0)
+                if (cmd.ExitCode == 0)
                 {
-                    string errorLogs = cmd.StandardError.ReadToEnd();
-                    throw new ApplicationException(errorLogs);
+                    continue;
                 }
+
+                failure = $"protoc exited with code {cmd.ExitCode}. {errorLogs}".TrimEnd();
             }
-        }
-        catch (Exception e)
-        {
-            context.AddSource("ErrorLog.txt",
-                $"//An error appeared during protobuf generation\n/*\n{e}\n{e.StackTrace}*/");
+            catch (Exception e)
+            {
+                failure = e.Message;
+            }
+
+            context.ReportDiagnostic(Diagnostic.Create(GenerationFailed, Location.None, file.Path, failure));
+            return;
         }
     }
 

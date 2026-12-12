@@ -55,6 +55,7 @@
     <Project Path="libp2p/Libp2p.Core.Tests/Libp2p.Core.Tests.csproj" />
     <Project Path="libp2p/Libp2p.Core.TestsBase/Libp2p.Core.TestsBase.csproj" />
     <Project Path="libp2p/Libp2p.E2eTests/Libp2p.E2eTests.csproj" />
+    <Project Path="libp2p/Libp2p.Generators.Protobuf.Tests/Libp2p.Generators.Protobuf.Tests.csproj" />
     <Project Path="libp2p/Libp2p.Protocols.AutoNat.Tests/Libp2p.Protocols.AutoNat.Tests.csproj" />
     <Project Path="libp2p/Libp2p.Protocols.AutoTls.Tests/Libp2p.Protocols.AutoTls.Tests.csproj" />
     <Project Path="libp2p/Libp2p.Protocols.IpTcp.Tests/Libp2p.Protocols.IpTcp.Tests.csproj" />

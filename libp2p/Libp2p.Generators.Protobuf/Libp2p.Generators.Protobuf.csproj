@@ -27,6 +27,11 @@
     </PackageReference>
   </ItemGroup>
 
+  <ItemGroup>
+    <AdditionalFiles Include="AnalyzerReleases.Shipped.md" />
+    <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
+  </ItemGroup>
+
   <PropertyGroup>
     <protoc_linux64>linux_x64\protoc</protoc_linux64>
     <protoc_linux86>linux_x86\protoc</protoc_linux86>
