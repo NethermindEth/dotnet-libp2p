@@ -1,17 +1,23 @@
 # Protobuf generator
 
-The project  automatically generates C# types for protobuf types using protoc(no need to install it separately, it's in the package).
+The generator runs `protoc` from the build machine's restored `Google.Protobuf.Tools` package.
+Linux Arm64 uses the native executable. Apple Silicon and Windows Arm64 use the x64
+executable and require Rosetta or Windows x64 emulation, respectively. To use a different
+executable, set the MSBuild property `Libp2pProtocPath` to its absolute path.
+
+If `protoc` cannot start or rejects a schema, the build fails with `LIBP2P001` even if
+a previously generated C# file is present.
 
 ## Usage
 
 1. Add [Google.Protobuf](https://www.nuget.org/packages/Google.Protobuf) package,
-   and [Libp2p.Generators.Protobuf](https://www.nuget.org/packages/Nethermind.Libp2p.Generators.Protobuf) as analyzer dependency to you project
+   and [Nethermind.Libp2p.Generators.Protobuf](https://www.nuget.org/packages/Nethermind.Libp2p.Generators.Protobuf) as an analyzer dependency to your project
    ```xml
    ...
    <ItemGroup>
      ...
-     <PackageReference Include="Google.Protobuf" Version="3.31.1" />
-     <PackageReference Include="Libp2p.Generators.Protobuf" Version="3.31.1" />
+     <PackageReference Include="Google.Protobuf" Version="3.37.0" />
+     <PackageReference Include="Nethermind.Libp2p.Generators.Protobuf" Version="3.37.0" />
    </ItemGroup>
    ...
    ```

@@ -1,0 +1,9 @@
+<Project>
+  <!-- Analyzer ProjectReferences do not import the analyzer package's build assets. -->
+  <ItemGroup Condition="'@(ProjectReference->WithMetadataValue('Filename', 'Libp2p.Generators.Protobuf'))' != ''">
+    <PackageReference Include="Google.Protobuf.Tools" PrivateAssets="all" GeneratePathProperty="true" />
+  </ItemGroup>
+
+  <Import Project="Libp2p.Generators.Protobuf/Nethermind.Libp2p.Generators.Protobuf.targets"
+          Condition="'$(PkgGoogle_Protobuf_Tools)' != ''" />
+</Project>

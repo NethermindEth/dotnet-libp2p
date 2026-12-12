@@ -1,0 +1,23 @@
+<Project>
+  <!-- Select the build host, even when cross-compiling for a different runtime. -->
+  <PropertyGroup Condition="'$(Libp2pProtocPath)' == '' and '$(PkgGoogle_Protobuf_Tools)' != ''">
+    <_Libp2pArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture)</_Libp2pArch>
+    <_Libp2pHost Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux-$(_Libp2pArch)</_Libp2pHost>
+    <_Libp2pHost Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx-$(_Libp2pArch)</_Libp2pHost>
+    <_Libp2pHost Condition="$([MSBuild]::IsOSPlatform('Windows'))">win-$(_Libp2pArch)</_Libp2pHost>
+
+    <_Libp2pProtoc Condition="'$(_Libp2pHost)' == 'linux-x64'">linux_x64/protoc</_Libp2pProtoc>
+    <_Libp2pProtoc Condition="'$(_Libp2pHost)' == 'linux-x86'">linux_x86/protoc</_Libp2pProtoc>
+    <_Libp2pProtoc Condition="'$(_Libp2pHost)' == 'linux-arm64'">linux_aarch64/protoc</_Libp2pProtoc>
+    <_Libp2pProtoc Condition="'$(_Libp2pHost)' == 'win-x86'">windows_x86/protoc.exe</_Libp2pProtoc>
+    <!-- Google.Protobuf.Tools only provides x64 binaries for macOS and Windows Arm64 hosts. -->
+    <_Libp2pProtoc Condition="'$(_Libp2pHost)' == 'osx-x64' or '$(_Libp2pHost)' == 'osx-arm64'">macosx_x64/protoc</_Libp2pProtoc>
+    <_Libp2pProtoc Condition="'$(_Libp2pHost)' == 'win-x64' or '$(_Libp2pHost)' == 'win-arm64'">windows_x64/protoc.exe</_Libp2pProtoc>
+
+    <Libp2pProtocPath Condition="'$(_Libp2pProtoc)' != ''">$([MSBuild]::NormalizePath('$(PkgGoogle_Protobuf_Tools)', 'tools', '$(_Libp2pProtoc)'))</Libp2pProtocPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <CompilerVisibleProperty Include="Libp2pProtocPath" />
+  </ItemGroup>
+</Project>
