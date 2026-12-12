@@ -1,0 +1,340 @@
+// SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
+// SPDX-License-Identifier: MIT
+
+using Microsoft.Extensions.Options;
+using Multiformats.Address;
+using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.TestsBase;
+using Nethermind.Libp2p.Protocols.AutoTls.Internal;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace Nethermind.Libp2p.Protocols.AutoTls.Tests;
+
+/// <summary>
+/// The broker dials the announced addresses before publishing the DNS-01 record, and Let's Encrypt
+/// counts the attempt either way, so an unreachable node must not ask.
+/// </summary>
+[TestFixture]
+public class AutoTlsReachabilityTests
+{
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+    private static readonly Multiaddress Announced = Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss");
+
+    [Test]
+    public async Task AnUnreachableNodeDoesNotAskForACertificate()
+    {
+        GateStub gate = new(reachable: false);
+        await using Harness harness = new(gate);
+
+        harness.Manager.Configure(TestPeers.Identity(1), [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await gate.Consulted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Acme.Attempts, Is.Zero, "issuance was attempted while unreachable");
+        Assert.That(harness.Manager.Current, Is.Null);
+        Assert.That(gate.Addresses, Is.EqualTo(new[] { Announced }));
+    }
+
+    [Test]
+    public async Task AReachableNodeAsksOnce()
+    {
+        GateStub gate = new(reachable: true);
+        await using Harness harness = new(gate);
+
+        harness.Manager.Configure(TestPeers.Identity(2), [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        X509Certificate2 issued = await harness.Manager.WaitForCertificateAsync(new CancellationTokenSource(Timeout).Token);
+
+        Assert.That(issued, Is.Not.Null);
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1));
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { Announced }));
+    }
+
+    /// <summary>No gate registered is permissive: a node told nothing about itself still asks.</summary>
+    [Test]
+    public async Task NoGateIsPermissive()
+    {
+        await using Harness harness = new(gate: null);
+
+        harness.Manager.Configure(TestPeers.Identity(3), [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        await harness.Manager.WaitForCertificateAsync(new CancellationTokenSource(Timeout).Token);
+
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1));
+    }
+
+
+    /// <summary>
+    /// X509Certificate2.NotAfter is local time, so comparing it against DateTime.UtcNow is wrong by
+    /// this machine's UTC offset. A certificate just inside its renewal window is the case that
+    /// shows it: east of UTC the offset pushes it back outside, and the manager sleeps instead of
+    /// renewing. Here RenewBefore is 30 days and the certificate has 30 days less two hours left,
+    /// which any offset east of UTC+2 reads as not yet due.
+    /// </summary>
+    [Test]
+    public async Task ACertificateJustInsideItsRenewalWindowIsRenewed()
+    {
+        GateStub gate = new(reachable: true);
+        await using Harness harness = new(gate);
+
+        Identity identity = TestPeers.Identity(8);
+        using X509Certificate2 nearlyDue = Harness.SelfSigned(
+            DateTimeOffset.UtcNow + AutoTlsOptions.DefaultRenewBefore - TimeSpan.FromHours(2));
+        harness.Save(identity, nearlyDue);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1), "the renewal was not started");
+        Assert.That(nearlyDue.Thumbprint, Is.Not.Null);
+    }
+
+
+    /// <summary>
+    /// Holds everywhere, including on a UTC machine, where no behavior can show the bug: the
+    /// expiry fed to a DateTime.UtcNow comparison must have DateTimeKind.Utc. NotAfter carries
+    /// DateTimeKind.Local even when the offset is zero, so this catches a regression that CI's
+    /// clock would otherwise hide.
+    /// </summary>
+    [Test]
+    public void TheExpiryUsedForComparisonIsUtc()
+    {
+        using X509Certificate2 certificate = Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(90));
+
+        Assert.That(certificate.NotAfter.Kind, Is.EqualTo(DateTimeKind.Local), "assumption changed");
+        Assert.That(AutoTlsCertificateManager.ExpiryOf(certificate).Kind, Is.EqualTo(DateTimeKind.Utc));
+        Assert.That(
+            AutoTlsCertificateManager.ExpiryOf(certificate),
+            Is.EqualTo(certificate.NotAfter.ToUniversalTime()));
+    }
+
+
+    /// <summary>
+    /// A restart inside the renewal window with the gate shut must still serve what is on disk.
+    /// Gating the publish as well as the renewal takes a working listener down for the sake of a
+    /// renewal it is not allowed to attempt.
+    /// </summary>
+    [Test]
+    public async Task ACachedCertificateInsideItsRenewalWindowIsServedWhileTheGateIsShut()
+    {
+        GateStub gate = new(reachable: false);
+        await using Harness harness = new(gate);
+
+        Identity identity = TestPeers.Identity(9);
+        using X509Certificate2 cached = Harness.SelfSigned(
+            DateTimeOffset.UtcNow + AutoTlsOptions.DefaultRenewBefore - TimeSpan.FromHours(2));
+        harness.Save(identity, cached);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await gate.Consulted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Manager.Current, Is.Not.Null, "a valid cached certificate was not served");
+        Assert.That(harness.Manager.Current!.Thumbprint, Is.EqualTo(cached.Thumbprint));
+        Assert.That(harness.Acme.Attempts, Is.Zero, "renewal was attempted while unreachable");
+    }
+
+    /// <summary>An expired certificate on disk is not served just because it is there.</summary>
+    [Test]
+    public async Task AnExpiredCachedCertificateIsNotServed()
+    {
+        GateStub gate = new(reachable: false);
+        await using Harness harness = new(gate);
+
+        Identity identity = TestPeers.Identity(10);
+        using X509Certificate2 expired = Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(-1));
+        harness.Save(identity, expired);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await gate.Consulted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Manager.Current, Is.Null, "an expired certificate was served");
+    }
+
+    /// <summary>
+    /// A node that obtained a certificate before, then restarts with nothing for the broker to dial,
+    /// still has a valid certificate on disk. Requiring an address before reading the store would
+    /// leave it serving nothing, which is the opposite of what it has.
+    /// </summary>
+    [Test]
+    public async Task ACachedCertificateIsServedWithNoAddressToProbe()
+    {
+        await using Harness harness = new(gate: null);
+
+        Identity identity = TestPeers.Identity(11);
+        using X509Certificate2 cached = Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(60));
+        harness.Save(identity, cached);
+
+        // What a WSS-only node offers once its secure endpoint is ruled out as its own probe.
+        harness.Manager.Configure(identity, []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        X509Certificate2 served = await harness.Manager.WaitForCertificateAsync(
+            new CancellationTokenSource(Timeout).Token);
+
+        Assert.That(served.Thumbprint, Is.EqualTo(cached.Thumbprint));
+        Assert.That(harness.Acme.Attempts, Is.Zero, "issuance was attempted with nothing to dial");
+    }
+
+    /// <summary>And with no certificate to fall back on, nothing is asked for either.</summary>
+    [Test]
+    public async Task NoAddressAndNoCacheAsksForNothing()
+    {
+        await using Harness harness = new(gate: null);
+
+        harness.Manager.Configure(TestPeers.Identity(12), []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await Task.Delay(500);
+
+        Assert.That(harness.Manager.Current, Is.Null);
+        Assert.That(harness.Acme.Attempts, Is.Zero);
+    }
+
+    /// <summary>
+    /// A listener with nothing for the broker to dial reports that it has no probe, not that the node
+    /// has none. Replacing the addresses with its empty list would erase what another listener found.
+    /// </summary>
+    [Test]
+    public async Task AnEmptyProbeListDoesNotErodeWhatAnotherListenerSupplied()
+    {
+        GateStub gate = new(reachable: true);
+        await using Harness harness = new(gate);
+        Identity identity = TestPeers.Identity(13);
+
+        harness.Manager.Configure(identity, [Announced]);
+        harness.Manager.Configure(identity, []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { Announced }),
+            "the second caller's empty list replaced the probe another listener supplied");
+    }
+
+    /// <summary>
+    /// An address arriving after the identity must start issuance then, not a RetryDelay later. The
+    /// listener initializes the identity first so a cached certificate is served at once, which
+    /// leaves the loop sitting in its no-address wait when a sibling listener is still binding.
+    /// </summary>
+    /// <remarks>
+    /// The clock never advances here. Anything the test observes therefore happened because the loop
+    /// was woken, not because a delay elapsed -- which is what a shortened RetryDelay cannot tell
+    /// you apart.
+    /// </remarks>
+    [Test]
+    public async Task AnAddressArrivingAfterTheIdentityWakesTheLoop()
+    {
+        ManualTimeProvider clock = new();
+        await using Harness harness = new(gate: null, clock, retryDelay: TimeSpan.FromMinutes(5));
+        Identity identity = TestPeers.Identity(14);
+
+        // What the listener does: name the store before looking for anything to probe.
+        harness.Manager.Configure(identity, []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        // The loop reaches its no-address wait and, with a five-minute ceiling on a clock that is
+        // not moving, stays there unless something wakes it.
+        await Task.Delay(200);
+        Assert.That(harness.Acme.Attempts, Is.Zero, "issuance ran with nothing to dial");
+
+        harness.Manager.Configure(identity, [Announced]);
+
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { Announced }));
+    }
+
+    /// <summary>And the identity itself is waited for by signal, not by polling.</summary>
+    [Test]
+    public async Task AnIdentityArrivingAfterStartupWakesTheLoop()
+    {
+        ManualTimeProvider clock = new();
+        await using Harness harness = new(gate: null, clock, retryDelay: TimeSpan.FromMinutes(5));
+
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await Task.Delay(200);
+        Assert.That(harness.Acme.Attempts, Is.Zero);
+
+        harness.Manager.Configure(TestPeers.Identity(15), [Announced]);
+
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+    }
+
+    private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
+    {
+        public TaskCompletionSource Consulted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<Multiaddress>? Addresses { get; private set; }
+
+        public ValueTask<bool> IsReachableAsync(IReadOnlyList<Multiaddress> announcedAddresses, CancellationToken ct)
+        {
+            Addresses = announcedAddresses;
+            Consulted.TrySetResult();
+            return ValueTask.FromResult(reachable);
+        }
+    }
+
+    private sealed class AcmeStub(IOptions<AutoTlsOptions> options, FileCertificateStore store, P2pForgeClient forge)
+        : AcmeFlow(options, store, forge)
+    {
+        private int _attempts;
+
+        public int Attempts => Volatile.Read(ref _attempts);
+        public TaskCompletionSource Attempted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<Multiaddress>? Addresses { get; private set; }
+
+        public override Task<X509Certificate2> IssueAsync(
+            Identity identity, IReadOnlyList<Multiaddress> announcedAddresses, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _attempts);
+            Addresses = announcedAddresses;
+            Attempted.TrySetResult();
+            return Task.FromResult(SelfSigned());
+        }
+
+        private static X509Certificate2 SelfSigned() => Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(90));
+    }
+
+    /// <summary>A manager over a throwaway store directory, so no run reads another's certificate.</summary>
+    private sealed class Harness : IAsyncDisposable
+    {
+        private readonly string _storePath;
+        private readonly FileCertificateStore _store;
+
+        public Harness(IAutoTlsReachabilityGate? gate, TimeProvider? clock = null, TimeSpan? retryDelay = null)
+        {
+            _storePath = Path.Combine(Path.GetTempPath(), "autotls-tests", Guid.NewGuid().ToString("N"));
+            IOptions<AutoTlsOptions> options = Options.Create(new AutoTlsOptions
+            {
+                CertificateStorePath = _storePath,
+                RetryDelay = retryDelay ?? TimeSpan.FromMilliseconds(20),
+            });
+
+            _store = new FileCertificateStore(options);
+            Acme = new AcmeStub(options, _store, new P2pForgeClient(new HttpClient(), options));
+            Manager = new AutoTlsCertificateManager(options, _store, Acme, gate, timeProvider: clock);
+        }
+
+        public AcmeStub Acme { get; }
+        public AutoTlsCertificateManager Manager { get; }
+
+        public void Save(Identity identity, X509Certificate2 certificate) =>
+            _store.Save(PeerIdEncoding.ToBase36CidString(identity.PeerId), certificate);
+
+        public static X509Certificate2 SelfSigned(DateTimeOffset notAfter)
+        {
+            using ECDsa key = ECDsa.Create();
+            CertificateRequest request = new("CN=*.test.libp2p.direct", key, HashAlgorithmName.SHA256);
+            return request.CreateSelfSigned(notAfter.AddDays(-90), notAfter);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Manager.StopAsync(CancellationToken.None);
+            Manager.Dispose();
+            try { Directory.Delete(_storePath, recursive: true); } catch (DirectoryNotFoundException) { }
+        }
+    }
+}

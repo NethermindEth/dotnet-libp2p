@@ -12,12 +12,15 @@ public sealed class AutoTlsOptions
     public const string DefaultForgeRegistrationEndpoint = "https://registration.libp2p.direct/v1/_acme-challenge";
     public const string DefaultForgeDomain = "libp2p.direct";
 
+    /// <summary>How long before expiry a certificate becomes due for renewal.</summary>
+    public static readonly TimeSpan DefaultRenewBefore = TimeSpan.FromDays(30);
+
     public string AcmeDirectoryUrl { get; set; } = DefaultAcmeDirectoryUrl;
     public string ForgeRegistrationEndpoint { get; set; } = DefaultForgeRegistrationEndpoint;
     public string ForgeDomain { get; set; } = DefaultForgeDomain;
     public string? ContactEmail { get; set; }
     public string CertificateStorePath { get; set; } = Path.Combine(AppContext.BaseDirectory, "autotls");
-    public TimeSpan RenewBefore { get; set; } = TimeSpan.FromDays(30);
+    public TimeSpan RenewBefore { get; set; } = DefaultRenewBefore;
     public TimeSpan RetryDelay { get; set; } = TimeSpan.FromMinutes(5);
     public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromHours(1);
     public IReadOnlyList<Multiaddress>? AnnouncedAddresses { get; set; }

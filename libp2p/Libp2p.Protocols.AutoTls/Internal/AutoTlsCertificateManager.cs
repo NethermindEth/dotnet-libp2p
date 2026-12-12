@@ -20,11 +20,16 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
     private readonly AutoTlsOptions _options;
     private readonly FileCertificateStore _store;
     private readonly AcmeFlow _acme;
+    private readonly IAutoTlsReachabilityGate? _reachability;
     private readonly ILogger<AutoTlsCertificateManager>? _logger;
 
+    private readonly TimeProvider _clock;
     private readonly TaskCompletionSource<X509Certificate2> _firstIssued =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private readonly Lock _configureLock = new();
+    private TaskCompletionSource _configured = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private CancellationTokenSource? _cts;
     private Task? _loop;
@@ -35,12 +40,16 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         IOptions<AutoTlsOptions> options,
         FileCertificateStore store,
         AcmeFlow acme,
-        ILogger<AutoTlsCertificateManager>? logger = null)
+        IAutoTlsReachabilityGate? reachability = null,
+        ILogger<AutoTlsCertificateManager>? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _options = options.Value;
         _store = store;
         _acme = acme;
+        _reachability = reachability;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public X509Certificate2? Current { get; private set; }
@@ -66,10 +75,20 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         ArgumentNullException.ThrowIfNull(announcedAddresses);
 
         _identity = identity;
-        _addresses = announcedAddresses;
 
-        // If the loop is already running and we just got addresses for the first time, it'll pick them up.
-        // The loop wakes on its CTS when not started yet; nothing to signal here.
+        // Keeping what another caller supplied: a listener with nothing to offer is reporting that it
+        // has no probe, not that the node has none.
+        if (announcedAddresses.Count > 0)
+        {
+            _addresses = announcedAddresses;
+        }
+
+        // Signalled, because the loop's waits are long: without this, addresses arriving a moment
+        // after the identity sat behind a full RetryDelay before issuance could start.
+        lock (_configureLock)
+        {
+            _configured.TrySetResult();
+        }
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -93,29 +112,68 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
     private async Task RunLoopAsync(CancellationToken ct)
     {
         TimeSpan retry = _options.RetryDelay;
+        bool cacheRead = false;
 
         while (!ct.IsCancellationRequested)
         {
             try
             {
-                if (_identity is null || _addresses is null)
+                if (_identity is null)
                 {
-                    // Wait for Configure() to be called.
-                    await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                    // Waits for Configure() to name the peer. Only the identity is needed to read
+                    // the store, so a node with nothing for the broker to dial still serves what it
+                    // has. No ceiling: nothing but Configure can supply an identity.
+                    await WaitForConfigureAsync(Timeout.InfiniteTimeSpan, ct);
                     continue;
                 }
 
                 Identity identity = _identity;
-                IReadOnlyList<Multiaddress> addresses = _addresses;
                 string peerId = PeerIdEncoding.ToBase36CidString(identity.PeerId);
 
-                X509Certificate2? cached = _store.TryLoad(peerId);
-                if (cached is not null && cached.NotAfter - DateTime.UtcNow > _options.RenewBefore)
+                if (!cacheRead)
                 {
-                    PublishCertificate(cached);
-                    TimeSpan untilRenew = cached.NotAfter - DateTime.UtcNow - _options.RenewBefore;
-                    _logger?.LogInformation("Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
-                    await Task.Delay(untilRenew, ct);
+                    // Read once. After this, a certificate in hand came from issuance, not the disk.
+                    cacheRead = true;
+                    X509Certificate2? cached = _store.TryLoad(peerId);
+                    if (cached is not null && ExpiryOf(cached) > DateTime.UtcNow)
+                    {
+                        // Serve it before anything can hold renewal back. A restart inside the
+                        // renewal window would otherwise leave every listener without a certificate
+                        // while a valid one sat on disk, for as long as the gate stayed shut.
+                        PublishCertificate(cached);
+
+                        TimeSpan untilRenew = ExpiryOf(cached) - DateTime.UtcNow - _options.RenewBefore;
+                        if (untilRenew > TimeSpan.Zero)
+                        {
+                            _logger?.LogInformation(
+                                "Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
+                            await Task.Delay(untilRenew, _clock, ct);
+                            continue;
+                        }
+
+                        _logger?.LogInformation(
+                            "Cached AutoTLS certificate is inside its renewal window; serving it while renewing");
+                    }
+                }
+
+                if (_addresses is not { Count: > 0 } addresses)
+                {
+                    // Nothing for the broker to dial. Whatever the store held is already published;
+                    // only issuance waits. It waits on Configure rather than on the clock, because a
+                    // sibling listener publishing its address a moment later should start issuance
+                    // then, not a RetryDelay later.
+                    await WaitForConfigureAsync(_options.RetryDelay, ct);
+                    continue;
+                }
+
+                if (_reachability is not null && !await _reachability.IsReachableAsync(addresses, ct))
+                {
+                    // Issuing now would spend a rate-limit allowance on a broker probe that fails.
+                    // Anything already published stays published; only the renewal waits.
+                    _logger?.LogDebug(
+                        "Deferring AutoTLS issuance for {Delay}: the node is not reported publicly reachable",
+                        _options.RetryDelay);
+                    await Task.Delay(_options.RetryDelay, _clock, ct);
                     continue;
                 }
 
@@ -123,12 +181,12 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 PublishCertificate(issued);
                 retry = _options.RetryDelay; // reset backoff on success
 
-                TimeSpan delay = issued.NotAfter - DateTime.UtcNow - _options.RenewBefore;
+                TimeSpan delay = ExpiryOf(issued) - DateTime.UtcNow - _options.RenewBefore;
                 if (delay < TimeSpan.Zero)
                 {
                     delay = TimeSpan.FromMinutes(1);
                 }
-                await Task.Delay(delay, ct);
+                await Task.Delay(delay, _clock, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -137,12 +195,54 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "AutoTLS issuance failed; retrying in {Retry}", retry);
-                try { await Task.Delay(retry, ct); }
+                try { await Task.Delay(retry, _clock, ct); }
                 catch (OperationCanceledException) { return; }
                 retry = TimeSpan.FromTicks(Math.Min(retry.Ticks * 2, _options.MaxRetryDelay.Ticks));
             }
         }
     }
+
+    /// <summary>Waits for the next <see cref="Configure"/> call, or for <paramref name="ceiling"/>.</summary>
+    /// <remarks>
+    /// The loop's waits are minutes long, and what it is waiting for arrives through
+    /// <see cref="Configure"/>: an identity, or an address a sibling listener has just published.
+    /// Sleeping the full interval would hold a healthy node's first issuance for no reason.
+    /// </remarks>
+    private async Task WaitForConfigureAsync(TimeSpan ceiling, CancellationToken ct)
+    {
+        Task observed;
+        lock (_configureLock)
+        {
+            observed = _configured.Task;
+        }
+
+        try
+        {
+            await observed.WaitAsync(ceiling, _clock, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return;
+        }
+
+        // Consumed, so the next wait blocks until Configure is called again rather than spinning.
+        lock (_configureLock)
+        {
+            if (ReferenceEquals(_configured.Task, observed))
+            {
+                _configured = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+    }
+
+    /// <summary>The certificate's expiry as UTC.</summary>
+    /// <remarks>
+    /// <see cref="X509Certificate2.NotAfter"/> is local time, so comparing it against
+    /// <see cref="DateTime.UtcNow"/> is wrong by this machine's offset: east of UTC a certificate
+    /// reads fresher than it is and an expired one looks valid, west of UTC it reads staler and
+    /// renewal starts early, spending rate-limit allowance it did not need to.
+    /// </remarks>
+    internal static DateTime ExpiryOf(X509Certificate2 certificate) => certificate.NotAfter.ToUniversalTime();
 
     private void PublishCertificate(X509Certificate2 cert)
     {
