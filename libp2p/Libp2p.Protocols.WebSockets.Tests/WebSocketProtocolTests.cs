@@ -178,7 +178,7 @@ public class WebSocketProtocolTests
         await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
             .WaitAsync(TimeSpan.FromSeconds(30));
 
-        await WaitUntil(() => provider.Probes is not null);
+        await WaitUntil(() => provider.ConfigureCount >= 2, attempts: 300);
         Assert.That(provider.Probes!.Select(a => a.ToString()), Is.EqualTo(new[] { reachable.ToString() }),
             "the endpoint being certified was offered as its own probe");
     }
@@ -203,11 +203,12 @@ public class WebSocketProtocolTests
         await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
             .WaitAsync(TimeSpan.FromSeconds(30));
 
-        // Waiting for probe selection to finish rather than sampling before it starts: it polls for
-        // ten seconds, so an earlier assertion only ever observes the phase before Configure.
-        await WaitUntil(() => provider.Probes is not null, attempts: 200);
+        // Waiting for selection to report, not for the identity call that precedes it: discovery
+        // polls for ten seconds, and watching Probes for non-null would see the identity call and
+        // return while discovery was still running.
+        await WaitUntil(() => provider.ConfigureCount >= 2, attempts: 300);
 
-        Assert.That(provider.Probes, Is.Not.Null, "probe selection never completed");
+        Assert.That(provider.ConfigureCount, Is.GreaterThanOrEqualTo(2), "probe selection never reported");
         Assert.That(provider.Probes, Is.Empty,
             "the endpoint being certified was offered to the broker as its own probe");
 
@@ -232,9 +233,19 @@ public class WebSocketProtocolTests
         X509Certificate2? ITlsCertificateProvider.Current => Current;
         public event Action<X509Certificate2>? CertificateChanged;
 
+        private int _configured;
+
         /// <summary>What the broker was asked to dial, or null if it was never asked.</summary>
         public IReadOnlyList<Multiaddress>? Probes { get; private set; }
         public Identity? ConfiguredIdentity { get; private set; }
+
+        /// <summary>
+        /// How many times the listener has reported. One is the identity it names the store with,
+        /// before it looks for anything; two means probe selection has finished and reported its
+        /// result, empty or not. Waiting on the count is what makes the end of selection observable
+        /// -- a test watching <see cref="Probes"/> for non-null sees the first call and nothing more.
+        /// </summary>
+        public int ConfigureCount => Volatile.Read(ref _configured);
 
         public Task<X509Certificate2> WaitForCertificateAsync(CancellationToken ct)
         {
@@ -246,6 +257,7 @@ public class WebSocketProtocolTests
         {
             ConfiguredIdentity = identity;
             Probes = announcedAddresses;
+            Interlocked.Increment(ref _configured);
         }
 
         internal static X509Certificate2 SelfSignedFor() => SelfSigned();
