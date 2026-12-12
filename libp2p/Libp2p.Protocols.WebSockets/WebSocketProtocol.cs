@@ -252,9 +252,11 @@ public sealed class WebSocketProtocol(
                 + "serving. Listen on a public TCP or QUIC address as well, or name one in "
                 + "AutoTlsOptions.AnnouncedAddresses.",
                 endpoint);
-            return;
         }
 
+        // Reported either way, so the end of discovery is a thing the provider sees rather than
+        // something a caller has to guess at from a clock. An empty list still leaves another
+        // listener's probes in place.
         certificateProvider!.Configure(identity, probeAddresses);
     }
 

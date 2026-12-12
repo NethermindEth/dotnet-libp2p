@@ -215,6 +215,54 @@ public class AutoTlsReachabilityTests
             "the second caller's empty list replaced the probe another listener supplied");
     }
 
+    /// <summary>
+    /// An address arriving after the identity must start issuance then, not a RetryDelay later. The
+    /// listener initializes the identity first so a cached certificate is served at once, which
+    /// leaves the loop sitting in its no-address wait when a sibling listener is still binding.
+    /// </summary>
+    /// <remarks>
+    /// The clock never advances here. Anything the test observes therefore happened because the loop
+    /// was woken, not because a delay elapsed -- which is what a shortened RetryDelay cannot tell
+    /// you apart.
+    /// </remarks>
+    [Test]
+    public async Task AnAddressArrivingAfterTheIdentityWakesTheLoop()
+    {
+        ManualTimeProvider clock = new();
+        await using Harness harness = new(gate: null, clock, retryDelay: TimeSpan.FromMinutes(5));
+        Identity identity = TestPeers.Identity(14);
+
+        // What the listener does: name the store before looking for anything to probe.
+        harness.Manager.Configure(identity, []);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        // The loop reaches its no-address wait and, with a five-minute ceiling on a clock that is
+        // not moving, stays there unless something wakes it.
+        await Task.Delay(200);
+        Assert.That(harness.Acme.Attempts, Is.Zero, "issuance ran with nothing to dial");
+
+        harness.Manager.Configure(identity, [Announced]);
+
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { Announced }));
+    }
+
+    /// <summary>And the identity itself is waited for by signal, not by polling.</summary>
+    [Test]
+    public async Task AnIdentityArrivingAfterStartupWakesTheLoop()
+    {
+        ManualTimeProvider clock = new();
+        await using Harness harness = new(gate: null, clock, retryDelay: TimeSpan.FromMinutes(5));
+
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await Task.Delay(200);
+        Assert.That(harness.Acme.Attempts, Is.Zero);
+
+        harness.Manager.Configure(TestPeers.Identity(15), [Announced]);
+
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+    }
+
     private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
     {
         public TaskCompletionSource Consulted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -255,18 +303,18 @@ public class AutoTlsReachabilityTests
         private readonly string _storePath;
         private readonly FileCertificateStore _store;
 
-        public Harness(IAutoTlsReachabilityGate? gate)
+        public Harness(IAutoTlsReachabilityGate? gate, TimeProvider? clock = null, TimeSpan? retryDelay = null)
         {
             _storePath = Path.Combine(Path.GetTempPath(), "autotls-tests", Guid.NewGuid().ToString("N"));
             IOptions<AutoTlsOptions> options = Options.Create(new AutoTlsOptions
             {
                 CertificateStorePath = _storePath,
-                RetryDelay = TimeSpan.FromMilliseconds(20),
+                RetryDelay = retryDelay ?? TimeSpan.FromMilliseconds(20),
             });
 
             _store = new FileCertificateStore(options);
             Acme = new AcmeStub(options, _store, new P2pForgeClient(new HttpClient(), options));
-            Manager = new AutoTlsCertificateManager(options, _store, Acme, gate);
+            Manager = new AutoTlsCertificateManager(options, _store, Acme, gate, timeProvider: clock);
         }
 
         public AcmeStub Acme { get; }

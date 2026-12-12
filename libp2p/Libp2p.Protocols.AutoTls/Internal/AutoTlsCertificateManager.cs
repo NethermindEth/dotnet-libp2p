@@ -23,9 +23,13 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
     private readonly IAutoTlsReachabilityGate? _reachability;
     private readonly ILogger<AutoTlsCertificateManager>? _logger;
 
+    private readonly TimeProvider _clock;
     private readonly TaskCompletionSource<X509Certificate2> _firstIssued =
         new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private readonly Lock _configureLock = new();
+    private TaskCompletionSource _configured = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private CancellationTokenSource? _cts;
     private Task? _loop;
@@ -37,13 +41,15 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         FileCertificateStore store,
         AcmeFlow acme,
         IAutoTlsReachabilityGate? reachability = null,
-        ILogger<AutoTlsCertificateManager>? logger = null)
+        ILogger<AutoTlsCertificateManager>? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _options = options.Value;
         _store = store;
         _acme = acme;
         _reachability = reachability;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public X509Certificate2? Current { get; private set; }
@@ -77,8 +83,12 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
             _addresses = announcedAddresses;
         }
 
-        // If the loop is already running and we just got addresses for the first time, it'll pick them up.
-        // The loop wakes on its CTS when not started yet; nothing to signal here.
+        // Signalled, because the loop's waits are long: without this, addresses arriving a moment
+        // after the identity sat behind a full RetryDelay before issuance could start.
+        lock (_configureLock)
+        {
+            _configured.TrySetResult();
+        }
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -110,9 +120,10 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
             {
                 if (_identity is null)
                 {
-                    // Wait for Configure() to name the peer. Only the identity is needed to read the
-                    // store, so a node with nothing for the broker to dial still serves what it has.
-                    await Task.Delay(TimeSpan.FromSeconds(1), ct);
+                    // Waits for Configure() to name the peer. Only the identity is needed to read
+                    // the store, so a node with nothing for the broker to dial still serves what it
+                    // has. No ceiling: nothing but Configure can supply an identity.
+                    await WaitForConfigureAsync(Timeout.InfiniteTimeSpan, ct);
                     continue;
                 }
 
@@ -136,7 +147,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                         {
                             _logger?.LogInformation(
                                 "Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
-                            await Task.Delay(untilRenew, ct);
+                            await Task.Delay(untilRenew, _clock, ct);
                             continue;
                         }
 
@@ -148,8 +159,10 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 if (_addresses is not { Count: > 0 } addresses)
                 {
                     // Nothing for the broker to dial. Whatever the store held is already published;
-                    // only issuance waits, in case an address turns up later.
-                    await Task.Delay(_options.RetryDelay, ct);
+                    // only issuance waits. It waits on Configure rather than on the clock, because a
+                    // sibling listener publishing its address a moment later should start issuance
+                    // then, not a RetryDelay later.
+                    await WaitForConfigureAsync(_options.RetryDelay, ct);
                     continue;
                 }
 
@@ -160,7 +173,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                     _logger?.LogDebug(
                         "Deferring AutoTLS issuance for {Delay}: the node is not reported publicly reachable",
                         _options.RetryDelay);
-                    await Task.Delay(_options.RetryDelay, ct);
+                    await Task.Delay(_options.RetryDelay, _clock, ct);
                     continue;
                 }
 
@@ -173,7 +186,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 {
                     delay = TimeSpan.FromMinutes(1);
                 }
-                await Task.Delay(delay, ct);
+                await Task.Delay(delay, _clock, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -182,9 +195,42 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
             catch (Exception ex)
             {
                 _logger?.LogWarning(ex, "AutoTLS issuance failed; retrying in {Retry}", retry);
-                try { await Task.Delay(retry, ct); }
+                try { await Task.Delay(retry, _clock, ct); }
                 catch (OperationCanceledException) { return; }
                 retry = TimeSpan.FromTicks(Math.Min(retry.Ticks * 2, _options.MaxRetryDelay.Ticks));
+            }
+        }
+    }
+
+    /// <summary>Waits for the next <see cref="Configure"/> call, or for <paramref name="ceiling"/>.</summary>
+    /// <remarks>
+    /// The loop's waits are minutes long, and what it is waiting for arrives through
+    /// <see cref="Configure"/>: an identity, or an address a sibling listener has just published.
+    /// Sleeping the full interval would hold a healthy node's first issuance for no reason.
+    /// </remarks>
+    private async Task WaitForConfigureAsync(TimeSpan ceiling, CancellationToken ct)
+    {
+        Task observed;
+        lock (_configureLock)
+        {
+            observed = _configured.Task;
+        }
+
+        try
+        {
+            await observed.WaitAsync(ceiling, _clock, ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return;
+        }
+
+        // Consumed, so the next wait blocks until Configure is called again rather than spinning.
+        lock (_configureLock)
+        {
+            if (ReferenceEquals(_configured.Task, observed))
+            {
+                _configured = new(TaskCreationOptions.RunContinuationsAsynchronously);
             }
         }
     }
