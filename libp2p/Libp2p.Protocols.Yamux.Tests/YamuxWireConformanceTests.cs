@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
@@ -57,7 +56,7 @@ public class YamuxWireConformanceTests
             IChannel application = (await WaitForUpchannelAsync(ups, timeout.Token)).Reverse;
             byte[] payload = new byte[2 * 1024 * 1024];
             new Random(7).NextBytes(payload);
-            Assert.That(await application.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await application.WriteAsync(payload, timeout.Token), Is.EqualTo(IOResult.Ok));
 
             FuzzObservation[] data = await WaitForDataAsync(outbound, syn.StreamID, payload.Length, timeout.Token);
             Assert.Multiple(() =>
@@ -96,7 +95,7 @@ public class YamuxWireConformanceTests
             IChannel application = (await WaitForUpchannelAsync(ups, timeout.Token)).Reverse;
             byte[] payload = new byte[2 * YamuxProtocol.MaxDataFrameLength];
             new Random(5).NextBytes(payload);
-            Assert.That(await application.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await application.WriteAsync(payload, timeout.Token), Is.EqualTo(IOResult.Ok));
 
             const int head = 65000;
             YamuxHeader first = YamuxHeader.FromBytes((await remote.ReadAsync(12, token: timeout.Token).OrThrow()).ToArray());
@@ -110,7 +109,7 @@ public class YamuxWireConformanceTests
             await WriteHeaderAsync(remote, FuzzPingSyn(77), timeout.Token);
 
             int tail = YamuxProtocol.MaxDataFrameLength - head;
-            ReadOnlySequence<byte> rest = await remote.ReadAsync(tail, ReadBlockingMode.WaitAny, timeout.Token).OrThrow();
+            ReadOnlyMemory<byte> rest = await remote.ReadAsync(tail, ReadBlockingMode.WaitAny, timeout.Token).OrThrow();
             Assert.That(rest.ToArray(), Is.EqualTo(payload[head..YamuxProtocol.MaxDataFrameLength]), "The frame tail must still arrive.");
             YamuxHeader next = YamuxHeader.FromBytes((await remote.ReadAsync(12, token: timeout.Token).OrThrow()).ToArray());
             Assert.Multiple(() =>
@@ -178,13 +177,13 @@ public class YamuxWireConformanceTests
             {
                 case SessionLoss.TransportClosedInsideFrame:
                     // Only half of the announced payload ever arrives.
-                    Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload, 0, 4), timeout.Token), Is.EqualTo(IOResult.Ok));
+                    Assert.That(await remote.WriteAsync(payload.AsMemory(0, 4), timeout.Token), Is.EqualTo(IOResult.Ok));
                     read = application.ReadAsync(payload.Length, token: timeout.Token).AsTask();
                     await transport.CloseAsync();
                     break;
                 case SessionLoss.TransportClosedWithUnreadData:
                 case SessionLoss.TransportClosedAfterFinWithUnreadData:
-                    Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.EqualTo(IOResult.Ok));
+                    Assert.That(await remote.WriteAsync(payload, timeout.Token), Is.EqualTo(IOResult.Ok));
                     // The session loop is serial: an answered ping proves the DATA frame was dispatched.
                     await WriteHeaderAsync(remote, FuzzPingSyn(5), timeout.Token);
                     Assert.That((await ReadOutboundHeaderAsync(remote, timeout.Token)).Type, Is.EqualTo(YamuxHeaderType.Ping));
@@ -193,14 +192,14 @@ public class YamuxWireConformanceTests
                     read = application.ReadAsync(payload.Length, token: timeout.Token).AsTask();
                     break;
                 case SessionLoss.TransportClosedAfterFin:
-                    Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.EqualTo(IOResult.Ok));
+                    Assert.That(await remote.WriteAsync(payload, timeout.Token), Is.EqualTo(IOResult.Ok));
                     Assert.That((await application.ReadAsync(payload.Length, token: timeout.Token).OrThrow()).ToArray(), Is.EqualTo(payload));
                     await transport.CloseAsync();
                     await yamux.WaitAsync(timeout.Token);
                     read = application.ReadAsync(1, token: timeout.Token).AsTask();
                     break;
                 default:
-                    Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.EqualTo(IOResult.Ok));
+                    Assert.That(await remote.WriteAsync(payload, timeout.Token), Is.EqualTo(IOResult.Ok));
                     Assert.That((await application.ReadAsync(payload.Length, token: timeout.Token).OrThrow()).ToArray(), Is.EqualTo(payload));
                     read = application.ReadAsync(1, token: timeout.Token).AsTask();
                     if (loss is SessionLoss.GoAwayOkThenTransportClosed or SessionLoss.GoAwayProtocolError)
@@ -231,12 +230,13 @@ public class YamuxWireConformanceTests
             {
                 Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
                 Assert.That(result.Data.ToArray(), Is.EqualTo(payload), "Data received before the FIN is never discarded.");
+                result.Dispose();
                 result = await application.ReadAsync(1, token: timeout.Token);
             }
             Assert.That(result.Result, Is.EqualTo(finReceived ? IOResult.Ended : IOResult.Aborted),
                 "Only the peer's FIN ends a stream cleanly.");
             // Fatal GoAway settles streams before the farewell frame, so no frame needs to be read first.
-            Assert.That(await application.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.Not.EqualTo(IOResult.Ok),
+            Assert.That(await application.WriteAsync(payload, timeout.Token), Is.Not.EqualTo(IOResult.Ok),
                 "The outbound half cannot accept data once the session is gone.");
         }
         finally
@@ -267,7 +267,7 @@ public class YamuxWireConformanceTests
                 StreamID = 1,
                 Length = payload.Length
             }, timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(payload, timeout.Token), Is.EqualTo(IOResult.Ok));
             Assert.That((await ReadOutboundHeaderAsync(remote, timeout.Token)).Flags, Is.EqualTo(YamuxHeaderFlags.Ack));
             await WriteHeaderAsync(remote, new YamuxHeader { Type = YamuxHeaderType.WindowUpdate, Flags = YamuxHeaderFlags.Rst, StreamID = 1 }, timeout.Token);
             await WriteHeaderAsync(remote, FuzzPingSyn(9), timeout.Token);
@@ -275,7 +275,7 @@ public class YamuxWireConformanceTests
 
             IChannel application = (await WaitForUpchannelAsync(ups, timeout.Token)).Reverse;
             Assert.That((await application.ReadAsync(1, token: timeout.Token)).Result, Is.EqualTo(IOResult.Aborted));
-            Assert.That(await application.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.Not.EqualTo(IOResult.Ok));
+            Assert.That(await application.WriteAsync(payload, timeout.Token), Is.Not.EqualTo(IOResult.Ok));
         }
         finally
         {
@@ -350,7 +350,7 @@ public class YamuxWireConformanceTests
                 StreamID = 1,
                 Length = request.Length
             }, timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(request), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(request, timeout.Token), Is.EqualTo(IOResult.Ok));
 
             IChannel application = (await WaitForUpchannelAsync(ups, timeout.Token)).Reverse;
             Assert.That((await application.ReadAsync(request.Length, token: timeout.Token).OrThrow()).ToArray(), Is.EqualTo(request));
@@ -358,7 +358,7 @@ public class YamuxWireConformanceTests
                 "FIN on a DATA frame half-closes the stream after its payload.");
 
             byte[] reply = [7, 8, 9];
-            Assert.That(await application.WriteAsync(new ReadOnlySequence<byte>(reply), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await application.WriteAsync(reply, timeout.Token), Is.EqualTo(IOResult.Ok));
             Assert.That(await application.WriteEofAsync(timeout.Token), Is.EqualTo(IOResult.Ok));
             FuzzObservation[] data = await WaitForDataAsync(outbound, 1, reply.Length, timeout.Token);
             Assert.That(data.SelectMany(o => o.Payload).ToArray(), Is.EqualTo(reply), "The outbound half stays open after the peer's FIN.");
@@ -390,7 +390,7 @@ public class YamuxWireConformanceTests
             await WriteHeaderAsync(remote, new YamuxHeader { Type = YamuxHeaderType.Data, StreamID = 1, Length = 0 }, timeout.Token);
             byte[] payload = [1, 2, 3];
             await WriteHeaderAsync(remote, new YamuxHeader { Type = YamuxHeaderType.Data, StreamID = 1, Length = payload.Length }, timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(payload, timeout.Token), Is.EqualTo(IOResult.Ok));
 
             IChannel application = (await WaitForUpchannelAsync(ups, timeout.Token)).Reverse;
             Assert.That((await application.ReadAsync(0, ReadBlockingMode.WaitAny, timeout.Token).OrThrow()).ToArray(), Is.EqualTo(payload),
@@ -453,7 +453,7 @@ public class YamuxWireConformanceTests
                 IOResult[] results = new IOResult[all.Length];
                 for (int i = 0; i < all.Length; i++)
                 {
-                    results[i] = await remote.WriteAsync(new ReadOnlySequence<byte>(all, i, 1), timeout.Token);
+                    results[i] = await remote.WriteAsync(all.AsMemory(i, 1), timeout.Token);
                 }
                 return results;
             });
@@ -462,12 +462,9 @@ public class YamuxWireConformanceTests
             {
                 IChannel application = (await WaitForUpchannelAsync(ups, timeout.Token, i)).Reverse;
                 using MemoryStream received = new();
-                await foreach (ReadOnlySequence<byte> chunk in application.ReadAllAsync(timeout.Token))
+                await foreach (ReadResult chunk in application.ReadAllAsync(timeout.Token))
                 {
-                    foreach (ReadOnlyMemory<byte> segment in chunk)
-                    {
-                        received.Write(segment.Span);
-                    }
+                    received.Write(chunk.Span);
                 }
                 Assert.That(received.ToArray(), Is.EqualTo(expected[i]), $"Stream {streams[i]} bytes");
             }

@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 using NUnit.Framework;
 
 namespace Nethermind.Libp2p.Core.TestsBase;
@@ -18,7 +17,7 @@ public sealed class OwnedReceiveTestChannel : IChannel
     private int _publications;
     public IChannel Upper => _channel.Reverse;
 
-    public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+    public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         => throw new AssertionException("The receive pump must publish an owned buffer.");
 
     public async ValueTask<IOResult> WriteAsync(PooledBuffer buffer, int length, int offset = 0, CancellationToken token = default)
@@ -35,8 +34,6 @@ public sealed class OwnedReceiveTestChannel : IChannel
 
     public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
         => _channel.ReadAsync(length, blockingMode, token);
-    public ValueTask<ReadResult> ReadOwnedAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
-        => _channel.ReadOwnedAsync(length, blockingMode, token);
     public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => _channel.WriteEofAsync(token);
     public ValueTask CloseAsync() => _channel.CloseAsync();
     public ValueTask AbortAsync() => _channel.AbortAsync();
@@ -46,7 +43,7 @@ public sealed class OwnedReceiveTestChannel : IChannel
         Func<ReadOnlyMemory<byte>, Task> send, byte[] expected, int[] fragmentLengths, CancellationToken token)
     {
         Assert.That(fragmentLengths.Sum(), Is.EqualTo(expected.Length - 1));
-        Task<ReadResult> reading = Upper.ReadOwnedAsync(expected.Length, ReadBlockingMode.WaitAll, token).AsTask();
+        Task<ReadResult> reading = Upper.ReadAsync(expected.Length, ReadBlockingMode.WaitAll, token).AsTask();
         bool transferred = false;
         try
         {
@@ -95,16 +92,8 @@ public sealed class OwnedReceiveTestChannel : IChannel
     public static void AssertCompactAndStable(ReadResult result, byte[] expected)
     {
         Assert.That(result.IsOwned, Is.True, "The read must exercise the pooled ownership path.");
-        HashSet<byte[]> arrays = new(ReferenceEqualityComparer.Instance);
-        foreach (ReadOnlyMemory<byte> memory in result.Data)
-        {
-            Assert.That(MemoryMarshal.TryGetArray(memory, out ArraySegment<byte> segment), Is.True);
-            arrays.Add(segment.Array!);
-        }
-
-        Assert.That(arrays, Is.Not.Empty);
-        long capacity = arrays.Sum(array => (long)array.Length);
-        Assert.That(capacity, Is.LessThanOrEqualTo(Math.Max(16, expected.LongLength * 4)),
+        Assert.That(MemoryMarshal.TryGetArray(result.Data, out ArraySegment<byte> storage), Is.True);
+        Assert.That(storage.Array!.LongLength, Is.LessThanOrEqualTo(Math.Max(16, expected.LongLength * 4)),
             "Fragmented reads must retain storage proportional to payload, including geometric growth and pool bucket rounding.");
         Assert.That(result.Data.ToArray(), Is.EqualTo(expected),
             "Owned read bytes must survive later receives and transport shutdown.");

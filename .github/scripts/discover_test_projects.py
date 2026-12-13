@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 # SPDX-License-Identifier: MIT
 
-"""List CI test runners and reject omissions from the solutions/naming contract.
+"""List CI test runners and reject omissions from the solution/naming contract.
 
 This checks filenames and explicit project declarations, not evaluated MSBuild.
 Imported or alternate runner declarations require updating this contract.
@@ -34,36 +34,28 @@ def walk_error(error):
     raise DiscoveryError(f"Cannot inspect repository projects: {error}") from error
 
 
-def solution_paths(repo, solutions=None):
-    if solutions is None:
-        solutions = [repo / "Libp2p.slnx", *sorted((repo / "solutions").glob("*.slnx"))]
-    elif isinstance(solutions, Path):
-        solutions = [solutions]
-    return tuple(Path(solution).resolve() for solution in solutions)
-
-
-def solution_members(repo, solutions):
-    members = set()
-    for solution in solutions:
-        root = read_xml(solution)
-        if root.tag != "Solution":
-            raise DiscoveryError(f"Expected Solution root in {solution}")
-        for project in root.iter("Project"):
-            value = project.get("Path")
-            if not value or "\n" in value or "\r" in value:
-                raise DiscoveryError(f"Missing or invalid project Path in {solution}")
-            path = (solution.parent / value.replace("\\", "/")).resolve()
-            if not path.is_relative_to(repo) or not path.is_file():
-                raise DiscoveryError(f"Solution project is missing or outside repository: {value}")
-            members.add(path)
+def solution_members(repo, solution):
+    """Map each project of the solution to whether the solution builds it."""
+    root = read_xml(solution)
+    if root.tag != "Solution":
+        raise DiscoveryError(f"Expected Solution root in {solution}")
+    members = {}
+    for project in root.iter("Project"):
+        value = project.get("Path")
+        if not value or "\n" in value or "\r" in value:
+            raise DiscoveryError(f"Missing or invalid project Path in {solution}")
+        path = (solution.parent / value.replace("\\", "/")).resolve()
+        if not path.is_relative_to(repo) or not path.is_file():
+            raise DiscoveryError(f"Solution project is missing or outside repository: {value}")
+        built = all((rule.get("Project") or "").strip().lower() != "false" for rule in project.iter("Build"))
+        members[path] = members.get(path, True) and built
     return members
 
 
 def discover(repo, solution=None):
     repo = repo.resolve()
-    solutions = solution_paths(repo, solution)
-    members = solution_members(repo, solutions)
-    names = ", ".join(solution.name for solution in solutions)
+    solution = Path(solution or repo / "Libp2p.slnx").resolve()
+    members = solution_members(repo, solution)
 
     # Do not inspect generated output or third-party submodule projects.
     submodules = set()
@@ -103,7 +95,10 @@ def discover(repo, solution=None):
             if runner and not named:
                 errors.append(f"Test runner has unsupported name: {label}; use .Tests.csproj or .E2eTests.csproj")
             if path not in members:
-                errors.append(f"Test project missing from {names}: {label}")
+                errors.append(f"Test project missing from {solution.name}: {label}")
+            elif not members[path]:
+                # The workflows run each suite from the output of the solution build.
+                errors.append(f"Test project is excluded from the {solution.name} build: {label}")
             candidates.add(path)
 
     selected = {path for path in members if is_test_name(path)}
@@ -111,49 +106,20 @@ def discover(repo, solution=None):
         for path in sorted(selected - candidates):
             errors.append(f"Solution test project is outside the repository inventory: {path}")
     if not selected:
-        errors.append(f"No test projects selected from {names}")
+        errors.append(f"No test projects selected from {solution.name}")
     if errors:
         raise DiscoveryError("\n".join(errors))
     return sorted(path.relative_to(repo).as_posix() for path in selected)
 
 
-def ci_projects(repo, solutions=None):
-    repo = repo.resolve()
-    solutions = solution_paths(repo, solutions)
-    # The build list must enforce the same runner inventory before restore/build.
-    discover(repo, solutions)
-    return sorted(path.relative_to(repo).as_posix() for path in solution_members(repo, solutions)
-                  if path.relative_to(repo).as_posix() != "samples/maui-chat/MauiChat.csproj")
-
-
-def ci_solution(repo, solutions=None):
-    repo = repo.resolve()
-    root = ET.Element("Solution")
-    for path in ci_projects(repo, solutions):
-        # The generated solution lives in the runner's temporary directory.
-        ET.SubElement(root, "Project", Path=(repo / path).as_posix())
-    ET.indent(root, space="  ")
-    return ET.tostring(root, encoding="unicode")
-
-
 def main():
     repo = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("solution", nargs="*", type=Path,
-                        help="Solutions to inspect; defaults to Libp2p.slnx and solutions/*.slnx")
-    output = parser.add_mutually_exclusive_group()
-    output.add_argument("--all-projects", action="store_true",
-                        help="List CI build projects (excluding MAUI) instead of test runners")
-    output.add_argument("--ci-solution", action="store_true",
-                        help="Emit a solution for the CI build projects")
+    parser.add_argument("solution", nargs="?", type=Path,
+                        help="Solution to inspect; defaults to Libp2p.slnx")
     args = parser.parse_args()
     try:
-        solutions = args.solution or None
-        if args.ci_solution:
-            print(ci_solution(repo, solutions))
-        else:
-            projects = (ci_projects if args.all_projects else discover)(repo, solutions)
-            print("\n".join(projects))
+        print("\n".join(discover(repo, args.solution)))
     except DiscoveryError as error:
         print(error, file=sys.stderr)
         return 1

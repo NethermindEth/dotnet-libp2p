@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Nethermind.Libp2p.Core;
 using NSubstitute;
 using NUnit.Framework;
@@ -62,10 +61,10 @@ public class PingProtocolTests
 
         // Record protocol writes individually so a dialer's buffering cannot hide partial replies.
         List<byte[]> replies = [];
-        channel.WriteAsync(Arg.Any<ReadOnlySequence<byte>>(), Arg.Any<CancellationToken>())
+        channel.WriteAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                replies.Add(call.ArgAt<ReadOnlySequence<byte>>(0).ToArray());
+                replies.Add(call.ArgAt<ReadOnlyMemory<byte>>(0).ToArray());
                 return new ValueTask<IOResult>(IOResult.Ok);
             });
 
@@ -77,7 +76,7 @@ public class PingProtocolTests
         {
             foreach (byte[] chunk in chunks)
             {
-                Assert.That(await input.Reverse.WriteAsync(new ReadOnlySequence<byte>(chunk), timeout.Token), Is.EqualTo(IOResult.Ok));
+                Assert.That(await input.Reverse.WriteAsync(chunk, timeout.Token), Is.EqualTo(IOResult.Ok));
             }
 
             Assert.That(await input.Reverse.WriteEofAsync(timeout.Token), Is.EqualTo(IOResult.Ok));

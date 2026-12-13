@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using Nethermind.Libp2p.Core;
@@ -561,7 +560,7 @@ public class YamuxFuzzTests
 
         async Task TransferAsync(TestChannel sender, TestChannel receiver, byte[] payload)
         {
-            Assert.That(await sender.Reverse().WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token),
+            Assert.That(await sender.Reverse().WriteAsync(payload, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             Assert.That((await receiver.Reverse().ReadAsync(payload.Length, token: timeout.Token).OrThrow()).ToArray(),
                 Is.EqualTo(payload));
@@ -670,7 +669,7 @@ public class YamuxFuzzTests
                 YamuxHeader data = new() { Type = YamuxHeaderType.Data, Length = payload.Length, StreamID = syn.StreamID };
                 YamuxHeader.ToBytes(frame.AsSpan(0, 12), ref data);
                 payload.CopyTo(frame, 12);
-                racers.Add(remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token).AsTask());
+                racers.Add(remote.WriteAsync(frame, timeout.Token).AsTask());
             }
             racers.Add(Task.Run(async () =>
             {
@@ -1050,7 +1049,7 @@ public class YamuxFuzzTests
                 {
                     while (!_drainCts.IsCancellationRequested)
                     {
-                        ReadResult headerRead = await Remote.ReadAsync(12, token: _drainCts.Token);
+                        using ReadResult headerRead = await Remote.ReadAsync(12, token: _drainCts.Token);
                         if (headerRead.Result != IOResult.Ok)
                         {
                             break;
@@ -1059,7 +1058,7 @@ public class YamuxFuzzTests
                         byte[] payload = [];
                         if (header.Type == YamuxHeaderType.Data && header.Length > 0 && header.Length <= 64 * 1024 * 1024)
                         {
-                            ReadResult payloadRead = await Remote.ReadAsync(header.Length, token: _drainCts.Token);
+                            using ReadResult payloadRead = await Remote.ReadAsync(header.Length, token: _drainCts.Token);
                             if (payloadRead.Result == IOResult.Ok)
                             {
                                 payload = payloadRead.Data.ToArray();
@@ -1104,7 +1103,7 @@ public class YamuxFuzzTests
                 }
                 byte[] chunk = new byte[size];
                 blob.AsSpan(offset, size).CopyTo(chunk);
-                IOResult written = await Remote.WriteAsync(new ReadOnlySequence<byte>(chunk), Timeout.Token);
+                IOResult written = await Remote.WriteAsync(chunk, Timeout.Token);
                 if (written != IOResult.Ok)
                 {
                     break;
@@ -1236,7 +1235,7 @@ public class YamuxFuzzTests
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll,
             CancellationToken token = default) => inner.ReadAsync(length, blockingMode, token);
 
-        public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             if (bytes.Length >= 12)
             {

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Reflection;
 using System.Text;
@@ -580,7 +579,7 @@ public class NoiseProtocolTests
             byte[] lenBytes = (await downChannel.ReadAsync(2).OrThrow()).ToArray();
             short len = BinaryPrimitives.ReadInt16BigEndian(lenBytes);
             byte[] buffer = new byte[Protocol.MaxMessageLength];
-            ReadOnlySequence<byte> msg0Bytes = await downChannel.ReadAsync(len).OrThrow();
+            ReadOnlyMemory<byte> msg0Bytes = await downChannel.ReadAsync(len).OrThrow();
             handshakeState.ReadMessage(msg0Bytes.ToArray(), buffer);
 
             NoiseHandshakePayload payload;
@@ -647,11 +646,11 @@ public class NoiseProtocolTests
             (int BytesWritten, byte[] HandshakeHash, Transport Transport) msg1 =
                 handshakeState.WriteMessage(payload.ToByteArray(), buffer.AsSpan(2));
             BinaryPrimitives.WriteInt16BigEndian(buffer.AsSpan(), (short)msg1.BytesWritten);
-            await downChannel.WriteAsync(new ReadOnlySequence<byte>(buffer, 0, msg1.BytesWritten + 2));
+            await downChannel.WriteAsync(buffer.AsMemory(0, msg1.BytesWritten + 2));
 
             lenBytes = (await downChannel.ReadAsync(2).OrThrow()).ToArray();
             len = BinaryPrimitives.ReadInt16BigEndian(lenBytes);
-            ReadOnlySequence<byte> hs2Bytes = await downChannel.ReadAsync(len).OrThrow();
+            ReadOnlyMemory<byte> hs2Bytes = await downChannel.ReadAsync(len).OrThrow();
             handshakeState.ReadMessage(hs2Bytes.ToArray(), buffer);
         }
     }
@@ -684,12 +683,12 @@ public class NoiseProtocolTests
 
             byte[] lenBytes = new byte[2];
             BinaryPrimitives.WriteInt16BigEndian(lenBytes.AsSpan(), (short)msg0.BytesWritten);
-            await downChannel.WriteAsync(new ReadOnlySequence<byte>(lenBytes));
-            await downChannel.WriteAsync(new ReadOnlySequence<byte>(buffer, 0, msg0.BytesWritten));
+            await downChannel.WriteAsync(lenBytes);
+            await downChannel.WriteAsync(buffer.AsMemory(0, msg0.BytesWritten));
 
             lenBytes = (await downChannel.ReadAsync(2).OrThrow()).ToArray();
             int len = BinaryPrimitives.ReadInt16BigEndian(lenBytes.AsSpan());
-            ReadOnlySequence<byte> received = await downChannel.ReadAsync(len).OrThrow();
+            ReadOnlyMemory<byte> received = await downChannel.ReadAsync(len).OrThrow();
             (int BytesRead, byte[] HandshakeHash, Transport Transport) msg1 =
                 handshakeState.ReadMessage(received.ToArray(), buffer);
             NoiseHandshakePayload msg1Decoded = NoiseHandshakePayload.Parser.ParseFrom(buffer.AsSpan(0, msg1.BytesRead));
@@ -763,8 +762,8 @@ public class NoiseProtocolTests
             (int BytesWritten2, byte[] HandshakeHash, Transport Transport) msg2 =
                 handshakeState.WriteMessage(payload.ToByteArray(), buffer);
             BinaryPrimitives.WriteInt16BigEndian(lenBytes.AsSpan(), (short)msg2.BytesWritten2);
-            await downChannel.WriteAsync(new ReadOnlySequence<byte>(lenBytes));
-            await downChannel.WriteAsync(new ReadOnlySequence<byte>(buffer, 0, msg2.BytesWritten2));
+            await downChannel.WriteAsync(lenBytes);
+            await downChannel.WriteAsync(buffer.AsMemory(0, msg2.BytesWritten2));
         }
     }
 

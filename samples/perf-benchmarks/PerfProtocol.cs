@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
@@ -42,7 +41,7 @@ public class PerfProtocol : ISessionProtocol
         // The request starts with the desired download size. EOF ends the upload.
         byte[] header = new byte[sizeof(ulong)];
         BinaryPrimitives.WriteUInt64BigEndian(header, bytesToRecv);
-        await WriteAsync(channel, new ReadOnlySequence<byte>(header));
+        await WriteAsync(channel, header);
 
         if (bytesToSend > 0)
             await SendBytesAsync(channel, bytesToSend);
@@ -56,14 +55,12 @@ public class PerfProtocol : ISessionProtocol
 
     public async Task ListenAsync(IChannel channel, ISessionContext context)
     {
-        var readResult = await channel.ReadAsync(sizeof(ulong), ReadBlockingMode.WaitAll).OrThrow();
-        if (readResult.Length != sizeof(ulong))
-            throw new InvalidDataException($"Header too short: {readResult.Length} bytes");
+        ulong bytesToSendBack;
+        using (ReadResult header = await channel.ReadAsync(sizeof(ulong), ReadBlockingMode.WaitAll))
+        {
+            bytesToSendBack = BinaryPrimitives.ReadUInt64BigEndian(header.OrThrow().Span);
+        }
 
-        Span<byte> header = stackalloc byte[sizeof(ulong)];
-        readResult.CopyTo(header);
-
-        var bytesToSendBack = BinaryPrimitives.ReadUInt64BigEndian(header);
         var bytesToDrain = await DrainUntilEofAsync(channel);
 
         _logger?.LogInformation("Listen: drain {Drain}, send {Send}", bytesToDrain, bytesToSendBack);
@@ -84,7 +81,7 @@ public class PerfProtocol : ISessionProtocol
         while (remaining > 0)
         {
             var chunkSize = (int)Math.Min(remaining, (ulong)BlockSize);
-            await WriteAsync(channel, new ReadOnlySequence<byte>(SendBuffer.AsMemory(0, chunkSize)));
+            await WriteAsync(channel, SendBuffer.AsMemory(0, chunkSize));
             remaining -= (ulong)chunkSize;
         }
     }
@@ -92,7 +89,7 @@ public class PerfProtocol : ISessionProtocol
     private static async Task<ulong> DrainUntilEofAsync(IChannel channel, ulong? expectedBytes = null)
     {
         ulong total = 0;
-        await foreach (ReadOnlySequence<byte> chunk in channel.ReadAllAsync())
+        await foreach (ReadResult chunk in channel.ReadAllAsync())
         {
             var length = (ulong)chunk.Length;
             if (expectedBytes is ulong expected && (total > expected || length > expected - total))
@@ -103,7 +100,7 @@ public class PerfProtocol : ISessionProtocol
         return total;
     }
 
-    private static async Task WriteAsync(IChannel channel, ReadOnlySequence<byte> bytes)
+    private static async Task WriteAsync(IChannel channel, ReadOnlyMemory<byte> bytes)
     {
         if (await channel.WriteAsync(bytes) != IOResult.Ok)
             throw new IOException("Perf stream write failed");

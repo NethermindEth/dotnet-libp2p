@@ -1,16 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core")]
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.Tests")]
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.TestsBase")]
 [assembly: InternalsVisibleTo("Nethermind.Libp2p.Core.Benchmarks")]
-[assembly: InternalsVisibleTo("Nethermind.Channels.Tests")]
+[assembly: InternalsVisibleTo("Nethermind.Libp2p.Channels.Tests")]
 
-namespace Nethermind.Channels;
+namespace Nethermind.Libp2p.Channels;
 
 public class Channel : IChannel
 {
@@ -42,7 +41,7 @@ public class Channel : IChannel
     public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
         => _reader.ReadAsync(length, blockingMode, token);
 
-    public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+    public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         => _writer.WriteAsync(bytes, token);
 
     public ValueTask<IOResult> WriteAsync(PooledBuffer buffer, int length, int offset = 0, CancellationToken token = default)
@@ -110,7 +109,7 @@ public class Channel : IChannel
         private const int WriteDiscarded = 8;
 
         private readonly Lock _dataLock = new();
-        private ReadOnlySequence<byte> _bytes;
+        private ReadOnlyMemory<byte> _bytes;
         private PooledBuffer.Slice? _owner;
         private int _ownerOffset;
         private readonly AsyncSemaphore _canWrite = new(true);
@@ -222,17 +221,17 @@ public class Channel : IChannel
                     await _canRead.WaitAsync(token, _closed.Token).ConfigureAwait(false);
                 }
 
-                long remaining = length;
+                int remaining = length;
                 do
                 {
-                    ReadOnlySequence<byte> part;
+                    ReadOnlyMemory<byte> part;
                     PooledBuffer.Slice? owner = null;
                     bool consumed;
                     lock (_dataLock)
                     {
                         if (_eow) return ClosedReadResult;
-                        long take = length == 0 ? _bytes.Length : Math.Min(remaining, _bytes.Length);
-                        part = _bytes.Slice(0, take);
+                        int take = length == 0 ? _bytes.Length : Math.Min(remaining, _bytes.Length);
+                        part = _bytes[..take];
                         consumed = take == _bytes.Length;
                         if (_owner is not null)
                         {
@@ -242,7 +241,7 @@ public class Channel : IChannel
                             }
                             else
                             {
-                                owner = _owner.LeaseSlice(_ownerOffset, checked((int)take));
+                                owner = _owner.LeaseSlice(_ownerOffset, take);
                                 if (consumed) _owner.Dispose();
                             }
 
@@ -253,10 +252,10 @@ public class Channel : IChannel
                             }
                             else
                             {
-                                _ownerOffset += checked((int)take);
+                                _ownerOffset += take;
                             }
                         }
-                        _bytes = consumed ? default : _bytes.Slice(take);
+                        _bytes = consumed ? default : _bytes[take..];
                         remaining = blockingMode == ReadBlockingMode.WaitAll ? remaining - take : 0;
                         if (consumed && remaining != 0 && (Interlocked.Or(ref _state, PendingRead) & Closed) != 0)
                             MarkAborted();
@@ -320,7 +319,7 @@ public class Channel : IChannel
             }
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
             => WriteCoreAsync(bytes, null, token);
 
         public ValueTask<IOResult> WriteAsync(PooledBuffer buffer, int length, int offset = 0, CancellationToken token = default)
@@ -328,19 +327,19 @@ public class Channel : IChannel
             ArgumentNullException.ThrowIfNull(buffer);
             // The caller may release its lease as soon as this method returns, even when the write is queued.
             PooledBuffer.Slice owner = buffer.LeaseSlice(offset, length);
-            return WriteCoreAsync(new ReadOnlySequence<byte>(owner.ReadOnlyMemory), owner, token);
+            return WriteCoreAsync(owner.ReadOnlyMemory, owner, token);
         }
 
         public ValueTask<IOResult> WriteAsync(PooledBuffer.Slice slice, CancellationToken token = default)
         {
             ArgumentNullException.ThrowIfNull(slice);
             PooledBuffer.Slice owner = slice.LeaseSlice(0, slice.Length);
-            return WriteCoreAsync(new ReadOnlySequence<byte>(owner.ReadOnlyMemory), owner, token);
+            return WriteCoreAsync(owner.ReadOnlyMemory, owner, token);
         }
 
         public ValueTask<IOResult> WriteAsync(ReadOnlySpan<PooledBuffer.Slice> slices, CancellationToken token = default)
         {
-            if (slices.Length == 0) return WriteAsync(ReadOnlySequence<byte>.Empty, token);
+            if (slices.Length == 0) return WriteAsync(ReadOnlyMemory<byte>.Empty, token);
             if (slices.Length == 1) return WriteAsync(slices[0], token);
             int length = 0;
             foreach (PooledBuffer.Slice slice in slices)
@@ -360,7 +359,7 @@ public class Channel : IChannel
         }
 
         [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-        private async ValueTask<IOResult> WriteCoreAsync(ReadOnlySequence<byte> bytes,
+        private async ValueTask<IOResult> WriteCoreAsync(ReadOnlyMemory<byte> bytes,
             PooledBuffer.Slice? owner, CancellationToken token)
         {
             bool canWriteTaken = false;
@@ -465,77 +464,55 @@ public class Channel : IChannel
         }
     }
 
+    /// <summary>Collects one read. A read spanning publications is copied into contiguous pooled storage.</summary>
     private struct ReadBuffer : IDisposable
     {
-        private ReadOnlySequence<byte> _sequence;
+        private ReadOnlyMemory<byte> _single;
         private PooledBuffer.Slice? _owner;
         private PooledBuffer? _combined;
         private int _written;
-        private MemorySegment? _first;
-        private MemorySegment? _last;
 
-        public void Append(ReadOnlySequence<byte> bytes, PooledBuffer.Slice? owner)
+        public void Append(ReadOnlyMemory<byte> bytes, PooledBuffer.Slice? owner)
         {
             try
             {
-                if (_sequence.IsEmpty && _combined is null)
+                if (_single.IsEmpty && _combined is null)
                 {
-                    _sequence = bytes;
+                    _single = bytes;
                     _owner = owner;
                     owner = null;
                     return;
                 }
 
-                if (_owner is not null || owner is not null || _combined is not null)
+                int previousLength = _combined is null ? _single.Length : _written;
+                int required = checked(previousLength + bytes.Length);
+                if (_combined is null || _combined.Length < required)
                 {
-                    int previousLength = _combined is null ? checked((int)_sequence.Length) : _written;
-                    int required = checked(previousLength + (int)bytes.Length);
-                    if (_combined is null || _combined.Length < required)
+                    int capacity = (int)Math.Max(required, Math.Min(int.MaxValue, Math.Max(16L, previousLength * 2L)));
+                    PooledBuffer expanded = PooledBuffer.Rent(capacity);
+                    try
                     {
-                        int capacity = (int)Math.Max(required, Math.Min(int.MaxValue, Math.Max(16L, previousLength * 2L)));
-                        PooledBuffer expanded = PooledBuffer.Rent(capacity);
-                        try
-                        {
-                            if (_combined is null) _sequence.CopyTo(expanded.Span);
-                            else _combined.ReadOnlySpan[.._written].CopyTo(expanded.Span);
-                        }
-                        catch
-                        {
-                            expanded.Dispose();
-                            throw;
-                        }
-                        _combined?.Dispose();
-                        _combined = expanded;
+                        if (_combined is null) _single.Span.CopyTo(expanded.Span);
+                        else _combined.ReadOnlySpan[.._written].CopyTo(expanded.Span);
                     }
-                    bytes.CopyTo(_combined.Span[previousLength..]);
-                    _written = required;
-                    _owner?.Dispose();
-                    _owner = null;
-                    _sequence = default;
-                    _first = _last = null;
-                    return;
+                    catch
+                    {
+                        expanded.Dispose();
+                        throw;
+                    }
+                    _combined?.Dispose();
+                    _combined = expanded;
                 }
-
-                if (_first is null)
-                {
-                    foreach (ReadOnlyMemory<byte> segment in _sequence) AppendSegment(segment);
-                }
-                foreach (ReadOnlyMemory<byte> segment in bytes) AppendSegment(segment);
-                _sequence = new ReadOnlySequence<byte>(_first!, 0, _last!, _last!.Memory.Length);
+                bytes.Span.CopyTo(_combined.Span[previousLength..]);
+                _written = required;
+                _owner?.Dispose();
+                _owner = null;
+                _single = default;
             }
             finally
             {
                 owner?.Dispose();
             }
-        }
-
-        private void AppendSegment(ReadOnlyMemory<byte> memory)
-        {
-            if (memory.IsEmpty) return;
-            MemorySegment next = new(memory);
-            if (_last is null) _first = next;
-            else _last.Append(next);
-            _last = next;
         }
 
         public ReadResult MoveToResult()
@@ -553,24 +530,13 @@ public class Channel : IChannel
                 _owner = null;
                 return ReadResult.FromOwnedSlice(owner);
             }
-            return ReadResult.Ok(_sequence);
+            return ReadResult.Ok(_single);
         }
 
         public void Dispose()
         {
             _owner?.Dispose();
             _combined?.Dispose();
-        }
-    }
-
-    private sealed class MemorySegment : ReadOnlySequenceSegment<byte>
-    {
-        public MemorySegment(ReadOnlyMemory<byte> memory) => Memory = memory;
-
-        public void Append(MemorySegment next)
-        {
-            next.RunningIndex = RunningIndex + Memory.Length;
-            Next = next;
         }
     }
 }

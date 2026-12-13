@@ -255,9 +255,6 @@ public class AdmissionAndLifetimeTests
         Listener listener = new(new object(), new PeerResourceLimits());
         Task transport = new IpTcpProtocol().ListenAsync(listener, "/ip4/127.0.0.1/tcp/0", lifetime.Token);
         IPEndPoint endpoint = await listener.Ready.Task;
-#if DEBUG
-        int delegates = IpTcpProtocol.TriggerDisconnection.GetInvocationList().Length;
-#endif
         int baseline = RegistrationCount(lifetime);
         try
         {
@@ -270,9 +267,6 @@ public class AdmissionAndLifetimeTests
                 await connection.Disposed.Task.WaitAsync(deadline.Token);
                 Assert.That(connection.Disposals, Is.EqualTo(1));
             }
-#if DEBUG
-            Assert.That(IpTcpProtocol.TriggerDisconnection.GetInvocationList().Length, Is.EqualTo(delegates));
-#endif
             Assert.That(RegistrationCount(lifetime), Is.EqualTo(baseline));
         }
         finally

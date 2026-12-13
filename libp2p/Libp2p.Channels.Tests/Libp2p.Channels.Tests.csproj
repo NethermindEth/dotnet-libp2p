@@ -4,6 +4,8 @@
     <OutputType>Exe</OutputType>
     <EnableNUnitRunner>true</EnableNUnitRunner>
     <IsPackable>false</IsPackable>
+    <RootNamespace>Nethermind.$(MSBuildProjectName.Replace(" ", "_"))</RootNamespace>
+    <AssemblyName>Nethermind.$(MSBuildProjectName)</AssemblyName>
   </PropertyGroup>
 
   <ItemGroup>
@@ -17,7 +19,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Nethermind.Channels\Nethermind.Channels.csproj" />
+    <ProjectReference Include="..\Libp2p.Channels\Libp2p.Channels.csproj" />
   </ItemGroup>
 
 </Project>

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Threading.Tasks.Sources;
 
@@ -31,7 +30,7 @@ public class ChannelStreamValueTaskTests
             }
             else
             {
-                channel.Read.Complete(new ReadResult { Result = IOResult.Ok, Data = new ReadOnlySequence<byte>(new byte[] { 3, 7, 11 }) });
+                channel.Read.Complete(new ReadResult { Result = IOResult.Ok, Data = new byte[] { 3, 7, 11 } });
                 Assert.That(await reading.WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(3));
                 Assert.That(target, Is.EqualTo(new byte[] { 0xee, 3, 7, 11, 0xee }));
             }
@@ -87,12 +86,12 @@ public class ChannelStreamValueTaskTests
     {
         public PendingSource<ReadResult> Read { get; } = new();
         public PendingSource<IOResult> Write { get; } = new();
-        public ReadOnlySequence<byte> Published { get; private set; }
+        public ReadOnlyMemory<byte> Published { get; private set; }
 
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
             => Read.Task;
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             Published = bytes;
             return Write.Task;

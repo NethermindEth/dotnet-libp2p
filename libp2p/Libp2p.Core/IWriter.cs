@@ -4,7 +4,7 @@
 using Google.Protobuf;
 using System.Buffers;
 using System.Text;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 
 namespace Nethermind.Libp2p.Core;
 
@@ -42,12 +42,12 @@ public interface IWriter
     /// Writers without ownership support detach a copy for their existing read contract.
     /// </remarks>
     ValueTask<IOResult> WriteAsync(PooledBuffer buffer, int length, int offset = 0, CancellationToken token = default)
-        => WriteAsync(new ReadOnlySequence<byte>(buffer.Memory.Slice(offset, length).ToArray()), token);
+        => WriteAsync(buffer.Memory.Slice(offset, length).ToArray(), token);
 
     /// <summary>Writes a pooled slice without consuming the caller's lease.</summary>
     /// <remarks>The writer must retain its own lease or detach a copy before this method returns.</remarks>
     ValueTask<IOResult> WriteAsync(PooledBuffer.Slice slice, CancellationToken token = default)
-        => WriteAsync(new ReadOnlySequence<byte>(slice.ReadOnlyMemory.ToArray()), token);
+        => WriteAsync(slice.ReadOnlyMemory.ToArray(), token);
 
     ValueTask<IOResult> WriteLineAsync(string str, bool prependedWithSize = true)
         => WriteLineAsync(str, CancellationToken.None);
@@ -60,7 +60,7 @@ public interface IWriter
         VarInt.Encode(len, buf, ref offset);
         Encoding.UTF8.GetBytes(str, 0, str.Length, buf, offset);
         buf[^1] = 0x0a;
-        return WriteAsync(new ReadOnlySequence<byte>(buf), token);
+        return WriteAsync(buf, token);
     }
 
     ValueTask<IOResult> WriteVarintAsync(int val)
@@ -68,7 +68,7 @@ public interface IWriter
         byte[] buf = new byte[VarInt.GetSizeInBytes(val)];
         int offset = 0;
         VarInt.Encode(val, buf, ref offset);
-        return WriteAsync(new ReadOnlySequence<byte>(buf));
+        return WriteAsync(buf);
     }
 
     ValueTask<IOResult> WriteVarintAsync(ulong val)
@@ -76,7 +76,7 @@ public interface IWriter
         byte[] buf = new byte[VarInt.GetSizeInBytes(val)];
         int offset = 0;
         VarInt.Encode(val, buf, ref offset);
-        return WriteAsync(new ReadOnlySequence<byte>(buf));
+        return WriteAsync(buf);
     }
 
     ValueTask<IOResult> WriteSizeAndDataAsync(byte[] data)
@@ -85,7 +85,7 @@ public interface IWriter
         int offset = 0;
         VarInt.Encode(data.Length, buf, ref offset);
         Array.ConstrainedCopy(data, 0, buf, offset, data.Length);
-        return WriteAsync(new ReadOnlySequence<byte>(buf));
+        return WriteAsync(buf);
     }
 
     async ValueTask WriteSizeAndProtobufAsync<T>(T grpcMessage) where T : IMessage<T>
@@ -95,14 +95,14 @@ public interface IWriter
         int offset = 0;
         VarInt.Encode(length, buf, ref offset);
         grpcMessage.WriteTo(buf.AsSpan(offset));
-        await WriteAsync(new ReadOnlySequence<byte>(buf));
+        await WriteAsync(buf);
     }
 
     /// <summary>
     /// Writes <paramref name="bytes"/> as one chunk, which is delivered whole or not at all.
     /// </summary>
     /// <remarks>
-    /// Readers may retain the sequence after this write completes. Its storage must stay unchanged.
+    /// Readers may retain the memory after this write completes. Its storage must stay unchanged.
     /// To forward a channel read with its storage lifetime intact, use <see cref="ReadResult.WriteToAsync"/>.
     /// Cancelling before any of the chunk has been read retracts it and reports
     /// <see cref="IOResult.Cancelled"/>. Once a read has taken part of it the remainder is still
@@ -110,7 +110,7 @@ public interface IWriter
     /// <see cref="IOResult.Ok"/>, because the bytes did arrive — or after the channel is closed.
     /// The token does not bound how long that takes.
     /// </remarks>
-    ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default);
+    ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default);
     ValueTask<IOResult> WriteEofAsync(CancellationToken token = default);
 }
 

@@ -9,7 +9,7 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
 using Noise;
 using NUnit.Framework;
-using PooledBuffer = Nethermind.Channels.PooledBuffer;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.Libp2p.Protocols.Noise.Tests;
 
@@ -84,7 +84,7 @@ public class OwnedReceiveTests
             Assert.That(owners.All(owner => owner.RefCount == 0), Is.True);
             if (!corruptCiphertext)
             {
-                using ReadResult read = await up.Reverse().ReadOwnedAsync(expected.Length);
+                using ReadResult read = await up.Reverse().ReadAsync(expected.Length);
                 Assert.That(read.OrThrow().ToArray(), Is.EqualTo(expected));
             }
         }
@@ -118,15 +118,14 @@ public class OwnedReceiveTests
             Assert.That(owner.RefCount, Is.Zero);
 
             using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
-            using ReadResult ciphertext = await down.Reverse().ReadOwnedAsync(0, ReadBlockingMode.WaitAny, timeout.Token);
-            ReadOnlySequence<byte> frame = ciphertext.OrThrow();
-            Assert.That(frame.IsSingleSegment, Is.True);
+            using ReadResult ciphertext = await down.Reverse().ReadAsync(0, ReadBlockingMode.WaitAny, timeout.Token);
+            ReadOnlyMemory<byte> frame = ciphertext.OrThrow();
             Assert.That(frame.Length, Is.EqualTo(2 + expected.Length + 16));
             Assert.That(ciphertext.IsOwned, Is.EqualTo(expectOwned));
-            int length = BinaryPrimitives.ReadUInt16BigEndian(frame.FirstSpan);
+            int length = BinaryPrimitives.ReadUInt16BigEndian(frame.Span);
             Assert.That(length, Is.EqualTo(frame.Length - 2));
             byte[] actual = new byte[expected.Length];
-            int bytesRead = remote.ReadMessage(frame.FirstSpan[2..], actual);
+            int bytesRead = remote.ReadMessage(frame.Span[2..], actual);
             Assert.That(bytesRead, Is.EqualTo(expected.Length));
             Assert.That(actual, Is.EqualTo(expected));
         }

@@ -614,11 +614,11 @@ public class OutboundWorkTests
         PubsubRouter router = new(new PeerStore(), Settings());
         TestChannel channel = new();
         PubsubRouter.PubsubPeer peer = router.OutboundConnection(TestPeers.Multiaddr(1), PubsubRouter.FloodsubProtocolVersion,
-            new TaskCompletionSource().Task, (frame, token) => channel.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(frame), token),
+            new TaskCompletionSource().Task, (frame, token) => channel.WriteAsync(frame, token),
             channel.AbortAsync, () => Task.CompletedTask)!;
         Rpc rpc = Payload(4096);
         peer.Send(rpc);
-        ReadResult read = await channel.Reverse().ReadAsync(1, token: Deadline);
+        using ReadResult read = await channel.Reverse().ReadAsync(1, token: Deadline);
         Assert.That(read.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(router.OutboundUsage, Is.EqualTo((1, (long)FrameSize(rpc))));
         await router.DisposeAsync().AsTask().WaitAsync(Deadline);

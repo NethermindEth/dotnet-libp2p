@@ -153,9 +153,11 @@ namespace Nethermind.Libp2p.Protocols.Pubsub.Dto {
     /// <summary>Field number for the "partial" field.</summary>
     public const int PartialFieldNumber = 10;
     private global::Nethermind.Libp2p.Protocols.Pubsub.Dto.PartialMessagesExtension partial_;
-    /// <summary>
-    /// Canonical Gossipsub v1.3 extensions are registered here.
-    /// </summary>
+    /**
+     * <summary>
+     *  Canonical Gossipsub v1.3 extensions are registered here.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Nethermind.Libp2p.Protocols.Pubsub.Dto.PartialMessagesExtension Partial {
@@ -487,9 +489,11 @@ namespace Nethermind.Libp2p.Protocols.Pubsub.Dto {
         private readonly static bool RequestsPartialDefaultValue = false;
 
         private bool requestsPartial_;
-        /// <summary>
-        /// Used with the Gossipsub v1.3 Partial Messages extension.
-        /// </summary>
+        /**
+         * <summary>
+         *  Used with the Gossipsub v1.3 Partial Messages extension.
+         * </summary>
+         */
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         public bool RequestsPartial {
@@ -2278,9 +2282,11 @@ namespace Nethermind.Libp2p.Protocols.Pubsub.Dto {
     private static readonly pb::FieldCodec<global::Nethermind.Libp2p.Protocols.Pubsub.Dto.PeerInfo> _repeated_peers_codec
         = pb::FieldCodec.ForMessage(18, global::Nethermind.Libp2p.Protocols.Pubsub.Dto.PeerInfo.Parser);
     private readonly pbc::RepeatedField<global::Nethermind.Libp2p.Protocols.Pubsub.Dto.PeerInfo> peers_ = new pbc::RepeatedField<global::Nethermind.Libp2p.Protocols.Pubsub.Dto.PeerInfo>();
-    /// <summary>
-    /// gossipsub v1.1 PX
-    /// </summary>
+    /**
+     * <summary>
+     *  gossipsub v1.1 PX
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pbc::RepeatedField<global::Nethermind.Libp2p.Protocols.Pubsub.Dto.PeerInfo> Peers {
@@ -2292,9 +2298,11 @@ namespace Nethermind.Libp2p.Protocols.Pubsub.Dto {
     private readonly static ulong BackoffDefaultValue = 0UL;
 
     private ulong backoff_;
-    /// <summary>
-    /// gossipsub v1.1 backoff time (in seconds)
-    /// </summary>
+    /**
+     * <summary>
+     *  gossipsub v1.1 backoff time (in seconds)
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public ulong Backoff {
@@ -2946,10 +2954,12 @@ namespace Nethermind.Libp2p.Protocols.Pubsub.Dto {
 
   }
 
-  /// <summary>
-  /// Gossipsub v1.3 extension capabilities. Unknown fields are intentionally
-  /// ignored so future extensions remain wire compatible.
-  /// </summary>
+  /**
+   * <summary>
+   *  Gossipsub v1.3 extension capabilities. Unknown fields are intentionally
+   *  ignored so future extensions remain wire compatible.
+   * </summary>
+   */
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class ControlExtensions : pb::IMessage<ControlExtensions>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
@@ -3165,11 +3175,13 @@ namespace Nethermind.Libp2p.Protocols.Pubsub.Dto {
 
   }
 
-  /// <summary>
-  /// The Partial Messages registry identifies topics as opaque bytes. The base
-  /// pubsub API uses UTF-8 topic strings, so the router validates and decodes this
-  /// field at its boundary. Go's current string declaration is wire compatible.
-  /// </summary>
+  /**
+   * <summary>
+   *  The Partial Messages registry identifies topics as opaque bytes. The base
+   *  pubsub API uses UTF-8 topic strings, so the router validates and decodes this
+   *  field at its boundary. Go's current string declaration is wire compatible.
+   * </summary>
+   */
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class PartialMessagesExtension : pb::IMessage<PartialMessagesExtension>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE

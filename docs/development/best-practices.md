@@ -18,28 +18,31 @@ For length-prefixed text or protobuf messages, use `ReadLineAsync(maxLength, tok
 `ReadPrefixedProtobufAsync(parser, maxMessageLength, token)`. Both enforce the protocol's
 size limit before reading the payload and release pooled storage once parsing finishes.
 
-For a binary frame, use `ReadOwnedAsync` with a `using` declaration. Call `OrThrow()`
-on the awaited result to check the read status and access its bytes within that scope.
-Use `ReadAsync` when the bytes themselves must outlive the read. It returns a stable
-sequence and copies pooled data when needed.
+For a binary frame, declare the result of `ReadAsync` with `using`. Call `OrThrow()` on
+it to check the read status and get its bytes, which are always one contiguous
+`ReadOnlyMemory<byte>`. Pooled bytes are valid until the result is disposed, so parse
+them within that scope. To keep them longer, copy them or retain them with `ToSlice()`.
 
 ```csharp
-using ReadResult frame = await channel.ReadOwnedAsync(frameLength, token: token);
-ReadOnlySequence<byte> payload = frame.OrThrow();
+using ReadResult frame = await channel.ReadAsync(frameLength, token: token);
+ReadOnlyMemory<byte> payload = frame.OrThrow();
 // Parse payload before leaving this scope.
 ```
 
 To forward chunks, pass each read to the next writer. This works for pooled buffers,
-segmented writes, and custom channels. The iterator disposes each read when it advances
+borrowed arrays, and custom channels. The iterator disposes each read when it advances
 or exits. The destination receives its own reference to pooled bytes if it supports
 them, or a stable copy otherwise.
 
 ```csharp
-await foreach (ReadResult chunk in source.ReadAllOwnedAsync(token))
+await foreach (ReadResult chunk in source.ReadAllAsync(token))
 {
     await chunk.WriteToAsync(destination, token).OrThrow();
 }
 ```
+
+Do not forward with `destination.WriteAsync(chunk.Data)`. That write can complete while
+the destination's reader still holds the bytes, and the iterator then releases them.
 
 The loop ends on clean input EOF. The protocol decides whether to half-close the destination
 with `WriteEofAsync`. See [transport and connection protocols](./transport-layer.md) for

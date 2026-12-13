@@ -53,9 +53,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
 
   }
   #region Messages
-  /// <summary>
-  /// Record represents a dht record that contains a value for a key value pair
-  /// </summary>
+  /**
+   * <summary>
+   *  Record represents a dht record that contains a value for a key value pair
+   * </summary>
+   */
   [global::System.Diagnostics.DebuggerDisplayAttribute("{ToString(),nq}")]
   public sealed partial class Record : pb::IMessage<Record>
   #if !GOOGLE_PROTOBUF_REFSTRUCT_COMPATIBILITY_MODE
@@ -108,9 +110,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString KeyDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString key_;
-    /// <summary>
-    /// The key that references this record
-    /// </summary>
+    /**
+     * <summary>
+     *  The key that references this record
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Key {
@@ -137,9 +141,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString ValueDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString value_;
-    /// <summary>
-    /// The actual value this record is storing
-    /// </summary>
+    /**
+     * <summary>
+     *  The actual value this record is storing
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Value {
@@ -166,10 +172,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static string TimeReceivedDefaultValue = "";
 
     private string timeReceived_;
-    /// <summary>
-    /// Time the record was received, set by receiver
-    /// Formatted according to https://datatracker.ietf.org/doc/html/rfc3339
-    /// </summary>
+    /**
+     * <summary>
+     *  Time the record was received, set by receiver
+     *  Formatted according to https://datatracker.ietf.org/doc/html/rfc3339
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public string TimeReceived {
@@ -437,9 +445,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.MessageType TypeDefaultValue = global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.MessageType.PutValue;
 
     private global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.MessageType type_;
-    /// <summary>
-    /// defines what type of message it is.
-    /// </summary>
+    /**
+     * <summary>
+     *  defines what type of message it is.
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.MessageType Type {
@@ -467,10 +477,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static int ClusterLevelRawDefaultValue = 0;
 
     private int clusterLevelRaw_;
-    /// <summary>
-    /// defines what coral cluster level this query/response belongs to.
-    /// NOT USED
-    /// </summary>
+    /**
+     * <summary>
+     *  defines what coral cluster level this query/response belongs to.
+     *  NOT USED
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public int ClusterLevelRaw {
@@ -498,10 +510,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private readonly static pb::ByteString KeyDefaultValue = pb::ByteString.Empty;
 
     private pb::ByteString key_;
-    /// <summary>
-    /// Used to specify the key associated with this message.
-    /// PUT_VALUE, GET_VALUE, ADD_PROVIDER, GET_PROVIDERS
-    /// </summary>
+    /**
+     * <summary>
+     *  Used to specify the key associated with this message.
+     *  PUT_VALUE, GET_VALUE, ADD_PROVIDER, GET_PROVIDERS
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pb::ByteString Key {
@@ -526,10 +540,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     /// <summary>Field number for the "record" field.</summary>
     public const int RecordFieldNumber = 3;
     private global::Nethermind.Libp2P.Protocols.KadDht.Dto.Record record_;
-    /// <summary>
-    /// Used to return a value
-    /// PUT_VALUE, GET_VALUE
-    /// </summary>
+    /**
+     * <summary>
+     *  Used to return a value
+     *  PUT_VALUE, GET_VALUE
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public global::Nethermind.Libp2P.Protocols.KadDht.Dto.Record Record {
@@ -544,10 +560,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private static readonly pb::FieldCodec<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer> _repeated_closerPeers_codec
         = pb::FieldCodec.ForMessage(66, global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer.Parser);
     private readonly pbc::RepeatedField<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer> closerPeers_ = new pbc::RepeatedField<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer>();
-    /// <summary>
-    /// Used to return peers closer to a key in a query
-    /// GET_VALUE, GET_PROVIDERS, FIND_NODE
-    /// </summary>
+    /**
+     * <summary>
+     *  Used to return peers closer to a key in a query
+     *  GET_VALUE, GET_PROVIDERS, FIND_NODE
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pbc::RepeatedField<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer> CloserPeers {
@@ -559,10 +577,12 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
     private static readonly pb::FieldCodec<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer> _repeated_providerPeers_codec
         = pb::FieldCodec.ForMessage(74, global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer.Parser);
     private readonly pbc::RepeatedField<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer> providerPeers_ = new pbc::RepeatedField<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer>();
-    /// <summary>
-    /// Used to return Providers
-    /// GET_VALUE, ADD_PROVIDER, GET_PROVIDERS
-    /// </summary>
+    /**
+     * <summary>
+     *  Used to return Providers
+     *  GET_VALUE, ADD_PROVIDER, GET_PROVIDERS
+     * </summary>
+     */
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public pbc::RepeatedField<global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.Peer> ProviderPeers {
@@ -832,21 +852,29 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
       }
 
       public enum ConnectionType {
-        /// <summary>
-        /// sender does not have a connection to peer, and no extra information (default)
-        /// </summary>
+        /**
+         * <summary>
+         *  sender does not have a connection to peer, and no extra information (default)
+         * </summary>
+         */
         [pbr::OriginalName("NOT_CONNECTED")] NotConnected = 0,
-        /// <summary>
-        /// sender has a live connection to peer
-        /// </summary>
+        /**
+         * <summary>
+         *  sender has a live connection to peer
+         * </summary>
+         */
         [pbr::OriginalName("CONNECTED")] Connected = 1,
-        /// <summary>
-        /// sender recently connected to peer
-        /// </summary>
+        /**
+         * <summary>
+         *  sender recently connected to peer
+         * </summary>
+         */
         [pbr::OriginalName("CAN_CONNECT")] CanConnect = 2,
-        /// <summary>
-        /// sender recently tried to connect to peer repeatedly but failed to connect
-        /// </summary>
+        /**
+         * <summary>
+         *  sender recently tried to connect to peer repeatedly but failed to connect
+         * </summary>
+         */
         [pbr::OriginalName("CANNOT_CONNECT")] CannotConnect = 3,
       }
 
@@ -904,9 +932,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
         private readonly static pb::ByteString IdDefaultValue = pb::ByteString.Empty;
 
         private pb::ByteString id_;
-        /// <summary>
-        /// ID of a given peer.
-        /// </summary>
+        /**
+         * <summary>
+         *  ID of a given peer.
+         * </summary>
+         */
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         public pb::ByteString Id {
@@ -933,9 +963,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
         private static readonly pb::FieldCodec<pb::ByteString> _repeated_addrs_codec
             = pb::FieldCodec.ForBytes(18);
         private readonly pbc::RepeatedField<pb::ByteString> addrs_ = new pbc::RepeatedField<pb::ByteString>();
-        /// <summary>
-        /// multiaddrs for a given peer
-        /// </summary>
+        /**
+         * <summary>
+         *  multiaddrs for a given peer
+         * </summary>
+         */
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         public pbc::RepeatedField<pb::ByteString> Addrs {
@@ -947,9 +979,11 @@ namespace Nethermind.Libp2P.Protocols.KadDht.Dto {
         private readonly static global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.ConnectionType ConnectionDefaultValue = global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.ConnectionType.NotConnected;
 
         private global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.ConnectionType connection_;
-        /// <summary>
-        /// used to signal the sender's connection capabilities to the peer
-        /// </summary>
+        /**
+         * <summary>
+         *  used to signal the sender's connection capabilities to the peer
+         * </summary>
+         */
         [global::System.Diagnostics.DebuggerNonUserCodeAttribute]
         [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
         public global::Nethermind.Libp2P.Protocols.KadDht.Dto.Message.Types.ConnectionType Connection {

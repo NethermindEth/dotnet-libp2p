@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using Nethermind.Libp2p.Core;
 
@@ -33,16 +32,18 @@ public sealed class BenchmarkProtocol : ISessionProtocol
 
     public async Task ListenAsync(IChannel channel, ISessionContext context)
     {
-        ReadOnlySequence<byte> header = await channel.ReadAsync(2 * sizeof(ulong)).OrThrow();
-        if (header.Length != 2 * sizeof(ulong))
+        ulong expectedUpload;
+        ulong download;
+        using (ReadResult header = await channel.ReadAsync(2 * sizeof(ulong)))
         {
-            throw new InvalidDataException("Incomplete benchmark header");
-        }
+            if (header.OrThrow().Length != 2 * sizeof(ulong))
+            {
+                throw new InvalidDataException("Incomplete benchmark header");
+            }
 
-        Span<byte> headerBytes = stackalloc byte[2 * sizeof(ulong)];
-        header.CopyTo(headerBytes);
-        ulong expectedUpload = BinaryPrimitives.ReadUInt64BigEndian(headerBytes);
-        ulong download = BinaryPrimitives.ReadUInt64BigEndian(headerBytes[sizeof(ulong)..]);
+            expectedUpload = BinaryPrimitives.ReadUInt64BigEndian(header.Span);
+            download = BinaryPrimitives.ReadUInt64BigEndian(header.Span[sizeof(ulong)..]);
+        }
 
         if (await ReceiveAsync(channel) != expectedUpload)
         {
@@ -65,14 +66,11 @@ public sealed class BenchmarkProtocol : ISessionProtocol
     private static async Task<ulong> ReceiveAsync(IChannel channel)
     {
         ulong total = 0;
-        await foreach (ReadOnlySequence<byte> chunk in channel.ReadAllAsync())
+        await foreach (ReadResult chunk in channel.ReadAllAsync())
         {
-            foreach (ReadOnlyMemory<byte> segment in chunk)
+            if (chunk.Span.IndexOfAnyExcept(PayloadByte) >= 0)
             {
-                if (segment.Span.IndexOfAnyExcept(PayloadByte) >= 0)
-                {
-                    throw new InvalidDataException("Corrupted benchmark payload");
-                }
+                throw new InvalidDataException("Corrupted benchmark payload");
             }
             total = checked(total + (ulong)chunk.Length);
         }
@@ -81,7 +79,7 @@ public sealed class BenchmarkProtocol : ISessionProtocol
 
     private static async Task WriteAsync(IChannel channel, ReadOnlyMemory<byte> bytes)
     {
-        if (await channel.WriteAsync(new ReadOnlySequence<byte>(bytes)) != IOResult.Ok)
+        if (await channel.WriteAsync(bytes) != IOResult.Ok)
         {
             throw new IOException("Benchmark write failed");
         }

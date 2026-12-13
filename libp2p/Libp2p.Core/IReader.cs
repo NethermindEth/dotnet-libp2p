@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using Google.Protobuf;
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Nethermind.Libp2p.Core.Exceptions;
@@ -11,15 +10,11 @@ namespace Nethermind.Libp2p.Core;
 
 public interface IReader
 {
-    /// <summary>
-    /// Reads bytes with explicit ownership. Dispose the result after its data is no longer used.
-    /// Implementations without pooled storage fall back to ordinary reads.
-    /// </summary>
-    ValueTask<ReadResult> ReadOwnedAsync(int length,
-        ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll,
-        CancellationToken token = default) => ReadAsync(length, blockingMode, token);
-
-    /// <summary>Reads bytes that can be retained indefinitely. Pooled channels copy the data when necessary.</summary>
+    /// <summary>Reads contiguous bytes. Dispose the result once its data is no longer used.</summary>
+    /// <remarks>
+    /// The data can be backed by pooled storage, which is valid only until disposal. Copy it,
+    /// or retain it with <see cref="ReadResult.ToSlice"/>, to keep it longer.
+    /// </remarks>
     ValueTask<ReadResult> ReadAsync(int length,
         ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll,
         CancellationToken token = default);
@@ -27,27 +22,15 @@ public interface IReader
     #region Read helpers
     /// <summary>Reads scoped chunks. Each result is disposed when enumeration advances or ends.</summary>
     /// <remarks>Use <see cref="ReadResult.WriteToAsync"/> to forward a chunk during its iteration.</remarks>
-    async IAsyncEnumerable<ReadResult> ReadAllOwnedAsync(
+    async IAsyncEnumerable<ReadResult> ReadAllAsync(
         [EnumeratorCancellation] CancellationToken token = default)
     {
         while (true)
         {
             token.ThrowIfCancellationRequested();
-            using ReadResult result = await ReadOwnedAsync(0, ReadBlockingMode.WaitAny, token).ConfigureAwait(false);
+            using ReadResult result = await ReadAsync(0, ReadBlockingMode.WaitAny, token).ConfigureAwait(false);
             if (!HasData(result.Result, token)) yield break;
             yield return result;
-        }
-    }
-
-    async IAsyncEnumerable<ReadOnlySequence<byte>> ReadAllAsync(
-        [EnumeratorCancellation] CancellationToken token = default)
-    {
-        while (true)
-        {
-            token.ThrowIfCancellationRequested();
-            ReadResult result = await ReadAsync(0, ReadBlockingMode.WaitAny, token).ConfigureAwait(false);
-            if (!HasData(result.Result, token)) yield break;
-            yield return result.Data;
         }
     }
 
@@ -81,8 +64,8 @@ public interface IReader
             throw new InvalidDataException($"Incoming line size {size} exceeds the limit of {maxLength} bytes");
         }
 
-        using ReadResult read = await ReadOwnedAsync(size, token: token);
-        return Encoding.UTF8.GetString(read.OrThrow()).TrimEnd('\n');
+        using ReadResult read = await ReadAsync(size, token: token);
+        return Encoding.UTF8.GetString(read.OrThrow().Span).TrimEnd('\n');
     }
 
     Task<int> ReadVarintAsync(CancellationToken token = default)
@@ -115,8 +98,8 @@ public interface IReader
             throw new InvalidDataException($"Incoming protobuf message size {messageLength} exceeds the limit of {maxMessageLength}");
         }
 
-        using ReadResult read = await ReadOwnedAsync((int)messageLength, token: token);
-        return parser.ParseFrom(read.OrThrow());
+        using ReadResult read = await ReadAsync((int)messageLength, token: token);
+        return parser.ParseFrom(read.OrThrow().Span);
     }
     #endregion
 }

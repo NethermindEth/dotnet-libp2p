@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
@@ -145,20 +144,19 @@ public class YamuxUnreadRequestTests
             bytes[0] = (byte)((request.HalfClose ? 1 : 0) | (request.ReplyLength == 57 ? 2 : 0) |
                 (request.Seed << 2) | (request.ThrowListener ? 0x80 : 0) |
                 (request.AbortAfterPartial ? 0x40 : 0) | (request.HoldListener ? 0x20 : 0));
-            Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(bytes)), Is.EqualTo(IOResult.Ok));
+            Assert.That(await channel.WriteAsync(bytes), Is.EqualTo(IOResult.Ok));
             if (request.HalfClose)
                 Assert.That(await channel.WriteEofAsync(), Is.EqualTo(IOResult.Ok));
 
             using MemoryStream received = new();
             while (true)
             {
-                ReadResult read = await channel.ReadAsync(request.OneByteReads ? 1 : 0,
+                using ReadResult read = await channel.ReadAsync(request.OneByteReads ? 1 : 0,
                     ReadBlockingMode.WaitAny, token);
                 switch (read.Result)
                 {
                     case IOResult.Ok:
-                        foreach (ReadOnlyMemory<byte> segment in read.Data)
-                            received.Write(segment.Span);
+                        received.Write(read.Span);
                         Assert.That(received.Length, Is.LessThanOrEqualTo(request.ReplyLength));
                         break;
                     case IOResult.Ended:
@@ -176,9 +174,12 @@ public class YamuxUnreadRequestTests
 
         public async Task ListenAsync(IChannel channel, ISessionContext context)
         {
-            ReadResult firstByte = await channel.ReadAsync(1);
-            Assert.That(firstByte.Result, Is.EqualTo(IOResult.Ok));
-            byte flags = firstByte.Data.FirstSpan[0];
+            byte flags;
+            using (ReadResult firstByte = await channel.ReadAsync(1))
+            {
+                Assert.That(firstByte.Result, Is.EqualTo(IOResult.Ok));
+                flags = firstByte.Span[0];
+            }
             if ((flags & 0x80) != 0)
                 throw new InvalidOperationException("Listener failed after receiving an incomplete request.");
             if ((flags & 0x20) != 0)
@@ -194,11 +195,11 @@ public class YamuxUnreadRequestTests
             if ((flags & 0x40) != 0)
             {
                 Assert.That((await channel.ReadAsync(256)).Result, Is.EqualTo(IOResult.Ok));
-                Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(reply.AsMemory(0, 7))), Is.EqualTo(IOResult.Ok));
+                Assert.That(await channel.WriteAsync(reply.AsMemory(0, 7)), Is.EqualTo(IOResult.Ok));
                 await channel.AbortAsync();
                 return;
             }
-            Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(reply)), Is.EqualTo(IOResult.Ok));
+            Assert.That(await channel.WriteAsync(reply), Is.EqualTo(IOResult.Ok));
             if ((flags & 1) != 0)
                 Assert.That(await channel.WriteEofAsync(), Is.EqualTo(IOResult.Ok));
         }

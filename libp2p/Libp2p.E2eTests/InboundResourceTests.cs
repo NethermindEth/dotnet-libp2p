@@ -399,7 +399,7 @@ public class InboundResourceTests
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public async Task DialAsync(IChannel channel, ISessionContext context)
         {
-            await channel.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(new byte[32]), context.Token);
+            await channel.WriteAsync(new byte[32], context.Token);
             await channel.ReadAsync(32, token: context.Token).OrThrow();
             Entered.TrySetResult();
             await Release.Task.WaitAsync(context.Token);

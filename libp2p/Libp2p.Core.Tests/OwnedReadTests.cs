@@ -4,18 +4,17 @@
 using System.Buffers;
 using System.Diagnostics.Metrics;
 using System.Runtime.InteropServices;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 using Nethermind.Libp2p.Core.Metrics;
 using NSubstitute;
 
 namespace Nethermind.Libp2p.Core.Tests;
 
-public class OwnedChannelCompatibilityTests
+public class OwnedReadTests
 {
-    [TestCase(false)]
-    [TestCase(true)]
+    [Test]
     [NonParallelizable]
-    public async Task ThrowingMetricCallbackReleasesTheUnreturnedRead(bool owned)
+    public async Task ThrowingMetricCallbackReleasesTheUnreturnedRead()
     {
         using MeterListener listener = new();
         listener.InstrumentPublished = (instrument, meterListener) =>
@@ -34,7 +33,7 @@ public class OwnedChannelCompatibilityTests
         {
             Assert.That(Assert.ThrowsAsync<InvalidOperationException>(async () =>
             {
-                using ReadResult read = owned ? await channel.Reverse.ReadOwnedAsync(1) : await channel.Reverse.ReadAsync(1);
+                using ReadResult read = await channel.Reverse.ReadAsync(1);
             }), Is.SameAs(failure));
             Assert.That(await write, Is.EqualTo(IOResult.Ok));
             Assert.That(pool.Returns, Is.EqualTo(1));
@@ -54,7 +53,7 @@ public class OwnedChannelCompatibilityTests
         new byte[] { 3, 7, 11 }.CopyTo(source.Memory);
         Task<IOResult> write = channel.WriteAsync(source, 3).AsTask();
         source.Dispose();
-        ReadOnlySequence<byte> data = await channel.Reverse.ReadOwnedAsync(3).OrThrow();
+        ReadOnlyMemory<byte> data = await channel.Reverse.ReadAsync(3).OrThrow();
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
         Assert.That(pool.Returns, Is.EqualTo(1));
         Assert.That(data.ToArray(), Is.EqualTo(new byte[] { 3, 7, 11 }));
@@ -62,33 +61,26 @@ public class OwnedChannelCompatibilityTests
     }
 
     [Test]
-    public async Task LegacyReadDetachesPooledStorageBeforeReturning()
+    public async Task AsyncUnwrapReturnsBorrowedDataWithoutCopying()
     {
-        PoisonPool pool = new();
         Channel channel = new();
-        PooledBuffer source = PooledBuffer.Rent(4, pool);
-        new byte[] { 3, 7, 11, 19 }.CopyTo(source.Memory);
-        Task<IOResult> write = channel.WriteAsync(source, 4).AsTask();
-        ReadResult read = await channel.Reverse.ReadAsync(4);
+        byte[] data = [3, 7, 11];
+        Task<IOResult> write = channel.WriteAsync(data).AsTask();
+        ReadOnlyMemory<byte> read = await channel.Reverse.ReadAsync(3).OrThrow();
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
-        source.Dispose();
-        Assert.That(pool.Returns, Is.EqualTo(1));
-        Assert.That(read.IsOwned, Is.False);
-        Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 3, 7, 11, 19 }));
-        read.Dispose();
-        Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 3, 7, 11, 19 }));
+        Assert.That(read.Equals(data.AsMemory()), Is.True);
         await channel.CloseAsync();
     }
 
     [Test]
-    public async Task OwnedReadKeepsPoolRentalUntilTheConsumerDisposesIt()
+    public async Task ReadKeepsPoolRentalUntilTheConsumerDisposesIt()
     {
         PoisonPool pool = new();
         Channel channel = new();
         PooledBuffer source = PooledBuffer.Rent(4, pool);
         new byte[] { 3, 7, 11, 19 }.CopyTo(source.Memory);
         Task<IOResult> write = channel.WriteAsync(source, 4).AsTask();
-        using ReadResult read = await channel.Reverse.ReadOwnedAsync(4);
+        using ReadResult read = await channel.Reverse.ReadAsync(4);
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
         source.Dispose();
         await channel.AbortAsync();
@@ -100,18 +92,33 @@ public class OwnedChannelCompatibilityTests
         Assert.Throws<ObjectDisposedException>(() => _ = read.Data);
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task BorrowedWritesRemainCopyFreeForBothReadApis(bool owned)
+    [Test]
+    public async Task BorrowedWritesAreReadWithoutCopying()
     {
         Channel channel = new();
         byte[] data = [3, 7, 11];
-        Task<IOResult> write = channel.WriteAsync(new ReadOnlySequence<byte>(data)).AsTask();
-        using ReadResult read = owned ? await channel.Reverse.ReadOwnedAsync(3) : await channel.Reverse.ReadAsync(3);
+        Task<IOResult> write = channel.WriteAsync(data).AsTask();
+        using ReadResult read = await channel.Reverse.ReadAsync(3);
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
         Assert.That(read.IsOwned, Is.False);
-        Assert.That(MemoryMarshal.TryGetArray(read.Data.First, out ArraySegment<byte> segment), Is.True);
+        Assert.That(MemoryMarshal.TryGetArray(read.Data, out ArraySegment<byte> segment), Is.True);
         Assert.That(segment.Array, Is.SameAs(data));
+        await channel.CloseAsync();
+    }
+
+    [Test]
+    public async Task ReadSpanningBorrowedWritesOwnsOneJoinedRegion()
+    {
+        Channel channel = new();
+        byte[] first = [3, 7];
+        byte[] second = [11, 19, 23];
+        Task<ReadResult> reading = channel.Reverse.ReadAsync(5).AsTask();
+        Assert.That(await channel.WriteAsync(first), Is.EqualTo(IOResult.Ok));
+        Assert.That(await channel.WriteAsync(second), Is.EqualTo(IOResult.Ok));
+        using ReadResult read = await reading.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(read.IsOwned, Is.True);
+        Assert.That(read.Length, Is.EqualTo(5));
+        Assert.That(read.Span.SequenceEqual(new byte[] { 3, 7, 11, 19, 23 }), Is.True);
         await channel.CloseAsync();
     }
 
@@ -119,26 +126,27 @@ public class OwnedChannelCompatibilityTests
     public async Task WriterWithoutOwnershipSupportDetachesPooledInput()
     {
         Channel channel = new();
-        IWriter writer = new LegacyWriter(channel);
+        IWriter writer = new WriterWithoutOwnership(channel);
         PoisonPool pool = new();
         PooledBuffer source = PooledBuffer.Rent(3, pool);
         new byte[] { 3, 7, 11 }.CopyTo(source.Memory);
         Task<IOResult> write = writer.WriteAsync(source, 3).AsTask();
         source.Dispose();
-        ReadResult read = await channel.Reverse.ReadAsync(3);
+        using ReadResult read = await channel.Reverse.ReadAsync(3);
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
         Assert.That(pool.Returns, Is.EqualTo(1));
+        Assert.That(read.IsOwned, Is.False);
         Assert.That(read.Data.ToArray(), Is.EqualTo(new byte[] { 3, 7, 11 }));
         await channel.CloseAsync();
     }
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task ForwardingKeepsBytesAliveAfterTheReadIsDisposed(bool legacyDestination)
+    public async Task ForwardingKeepsBytesAliveAfterTheReadIsDisposed(bool destinationWithoutOwnership)
     {
         Channel source = new();
         Channel destination = new();
-        IWriter writer = legacyDestination ? new LegacyWriter(destination) : destination;
+        IWriter writer = destinationWithoutOwnership ? new WriterWithoutOwnership(destination) : destination;
         PoisonPool pool = new();
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
         try
@@ -147,17 +155,17 @@ public class OwnedChannelCompatibilityTests
             new byte[] { 0, 3, 7, 11, 0 }.CopyTo(buffer.Memory);
             Task<IOResult> write = source.WriteAsync(buffer, 3, offset: 1, token: timeout.Token).AsTask();
             buffer.Dispose();
-            using ReadResult read = await source.Reverse.ReadOwnedAsync(3, token: timeout.Token);
+            using ReadResult read = await source.Reverse.ReadAsync(3, token: timeout.Token);
             Assert.That(await write, Is.EqualTo(IOResult.Ok));
 
             ValueTask<IOResult> forwarding = read.WriteToAsync(writer, timeout.Token);
             read.Dispose();
-            Assert.That(pool.Returns, Is.EqualTo(legacyDestination ? 1 : 0));
-            using ReadResult received = await destination.Reverse.ReadOwnedAsync(3, token: timeout.Token);
+            Assert.That(pool.Returns, Is.EqualTo(destinationWithoutOwnership ? 1 : 0));
+            using ReadResult received = await destination.Reverse.ReadAsync(3, token: timeout.Token);
             Assert.That(await forwarding, Is.EqualTo(IOResult.Ok));
-            Assert.That(received.IsOwned, Is.EqualTo(!legacyDestination));
+            Assert.That(received.IsOwned, Is.EqualTo(!destinationWithoutOwnership));
             Assert.That(received.Data.ToArray(), Is.EqualTo(new byte[] { 3, 7, 11 }));
-            Assert.That(pool.Returns, Is.EqualTo(legacyDestination ? 1 : 0));
+            Assert.That(pool.Returns, Is.EqualTo(destinationWithoutOwnership ? 1 : 0));
             received.Dispose();
             Assert.That(pool.Returns, Is.EqualTo(1));
         }
@@ -183,16 +191,16 @@ public class OwnedChannelCompatibilityTests
     }
 
     [Test]
-    public async Task ForwardingBorrowedDataPreservesSegmentsAndPassesTheWriteResultAndToken()
+    public async Task ForwardingBorrowedDataPassesTheSameMemoryAndReturnsTheWriteResult()
     {
-        ReadOnlySequence<byte> sequence = new ReadOnlySequence<byte>(new byte[] { 1, 2 }).Append(new byte[] { 3, 4 });
+        ReadOnlyMemory<byte> data = new byte[] { 0, 1, 2, 3, 4, 0 }.AsMemory(1, 4);
         using CancellationTokenSource cancellation = new();
         IWriter writer = Substitute.For<IWriter>();
-        writer.WriteAsync(sequence, cancellation.Token).Returns(ValueTask.FromResult(IOResult.Aborted));
+        writer.WriteAsync(data, cancellation.Token).Returns(ValueTask.FromResult(IOResult.Aborted));
 
-        ReadResult read = new() { Data = sequence };
+        ReadResult read = ReadResult.Ok(data);
         Assert.That(await read.WriteToAsync(writer, cancellation.Token), Is.EqualTo(IOResult.Aborted));
-        await writer.Received(1).WriteAsync(sequence, cancellation.Token);
+        await writer.Received(1).WriteAsync(data, cancellation.Token);
     }
 
     [TestCase(IOResult.Ended)]
@@ -225,7 +233,7 @@ public class OwnedChannelCompatibilityTests
     }
 
     [Test]
-    public async Task EndingOwnedEnumerationReleasesItsCurrentRead()
+    public async Task EndingEnumerationReleasesItsCurrentRead()
     {
         Channel channel = new();
         PoisonPool pool = new();
@@ -233,9 +241,9 @@ public class OwnedChannelCompatibilityTests
         source.Span[0] = 42;
         Task<IOResult> write = channel.WriteAsync(source, 1).AsTask();
         source.Dispose();
-        await foreach (ReadResult read in channel.Reverse.ReadAllOwnedAsync())
+        await foreach (ReadResult read in channel.Reverse.ReadAllAsync())
         {
-            Assert.That(read.Data.FirstSpan[0], Is.EqualTo(42));
+            Assert.That(read.Span[0], Is.EqualTo(42));
             Assert.That(pool.Returns, Is.Zero);
             break;
         }
@@ -244,17 +252,44 @@ public class OwnedChannelCompatibilityTests
         await channel.CloseAsync();
     }
 
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task CancellingPendingEnumerationReportsTheCallerToken(bool owned)
+    [Test]
+    public async Task AdvancingEnumerationReleasesThePreviousRead()
+    {
+        Channel channel = new();
+        PoisonPool pool = new();
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(5));
+        Task writing = Task.Run(async () =>
+        {
+            for (byte value = 1; value <= 2; value++)
+            {
+                using PooledBuffer source = PooledBuffer.Rent(1, pool);
+                source.Span[0] = value;
+                Assert.That(await channel.WriteAsync(source, 1, token: timeout.Token), Is.EqualTo(IOResult.Ok));
+            }
+            Assert.That(await channel.WriteEofAsync(timeout.Token), Is.EqualTo(IOResult.Ok));
+        });
+
+        List<(byte Value, int Returns)> seen = [];
+        await foreach (ReadResult read in channel.Reverse.ReadAllAsync(timeout.Token))
+        {
+            seen.Add((read.Span[0], pool.Returns));
+        }
+
+        await writing;
+        Assert.That(seen, Is.EqualTo(new (byte, int)[] { (1, 0), (2, 1) }));
+        Assert.That(pool.Returns, Is.EqualTo(2));
+        await channel.CloseAsync();
+    }
+
+    [Test]
+    public async Task CancellingPendingEnumerationReportsTheCallerToken()
     {
         Channel channel = new();
         using CancellationTokenSource cancellation = new();
         try
         {
             IReader reader = channel.Reader;
-            Task reading = owned ? ConsumeAsync(reader.ReadAllOwnedAsync(cancellation.Token))
-                : ConsumeAsync(reader.ReadAllAsync(cancellation.Token));
+            Task reading = ConsumeAsync(reader.ReadAllAsync(cancellation.Token));
             Assert.That(reading.IsCompleted, Is.False);
             await cancellation.CancelAsync();
 
@@ -267,26 +302,27 @@ public class OwnedChannelCompatibilityTests
             await channel.CloseAsync();
         }
 
-        static async Task ConsumeAsync<T>(IAsyncEnumerable<T> reads)
+        static async Task ConsumeAsync(IAsyncEnumerable<ReadResult> reads)
         {
-            await foreach (T _ in reads) { }
+            await foreach (ReadResult _ in reads) { }
         }
     }
 
-    private sealed class LegacyWriter(Channel channel) : IWriter
+    private sealed class WriterWithoutOwnership(Channel channel) : IWriter
     {
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
             => channel.WriteAsync(bytes, token);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => channel.WriteEofAsync(token);
     }
 
     private sealed class PoisonPool : ArrayPool<byte>
     {
-        public int Returns { get; private set; }
+        private int _returns;
+        public int Returns => Volatile.Read(ref _returns);
         public override byte[] Rent(int minimumLength) => new byte[minimumLength + 17];
         public override void Return(byte[] array, bool clearArray = false)
         {
-            Returns++;
+            Interlocked.Increment(ref _returns);
             array.AsSpan().Fill(0xee);
         }
     }

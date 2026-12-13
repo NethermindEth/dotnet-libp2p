@@ -3,7 +3,6 @@
 
 using Google.Protobuf;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
-using System.Buffers;
 
 namespace Nethermind.Libp2p.Protocols.Pubsub.Tests;
 
@@ -15,7 +14,7 @@ public class PubsubFrameLimitTests
     public async Task ReadPrefixedProtobufAsync_DefaultTokenRemainsUnambiguous()
     {
         TestChannel channel = new();
-        Task write = channel.Reverse().WriteAsync(new ReadOnlySequence<byte>([2, 0x20, 0])).AsTask();
+        Task write = channel.Reverse().WriteAsync(new byte[] { 2, 0x20, 0 }).AsTask();
         IChannel reader = channel;
 
         Rpc rpc = await reader.ReadPrefixedProtobufAsync(Rpc.Parser, default);
@@ -28,7 +27,7 @@ public class PubsubFrameLimitTests
     public async Task ReadVarintUlongAsync_WithoutCancellationTokenRemainsAvailable()
     {
         TestChannel channel = new();
-        Task write = channel.Reverse().WriteAsync(new ReadOnlySequence<byte>(EncodeVarint(42))).AsTask();
+        Task write = channel.Reverse().WriteAsync(EncodeVarint(42)).AsTask();
         IChannel reader = channel;
 
         Assert.That(await reader.ReadVarintUlongAsync(), Is.EqualTo(42));
@@ -52,7 +51,7 @@ public class PubsubFrameLimitTests
     {
         TestChannel channel = new();
         CancellationToken token = TestContext.CurrentContext.CancellationToken;
-        Task write = channel.Reverse().WriteAsync(new ReadOnlySequence<byte>(EncodeVarint(messageLength)), token).AsTask();
+        Task write = channel.Reverse().WriteAsync(EncodeVarint(messageLength), token).AsTask();
         IChannel reader = channel;
 
         InvalidDataException? exception = Assert.ThrowsAsync<InvalidDataException>(async () =>
@@ -68,7 +67,7 @@ public class PubsubFrameLimitTests
         byte[] overflowedLength = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x02];
         TestChannel channel = new();
         CancellationToken token = TestContext.CurrentContext.CancellationToken;
-        Task write = channel.Reverse().WriteAsync(new ReadOnlySequence<byte>(overflowedLength), token).AsTask();
+        Task write = channel.Reverse().WriteAsync(overflowedLength, token).AsTask();
         IChannel reader = channel;
 
         Assert.ThrowsAsync<FormatException>(async () => await reader.ReadPrefixedProtobufAsync(Rpc.Parser, 1_024, token));

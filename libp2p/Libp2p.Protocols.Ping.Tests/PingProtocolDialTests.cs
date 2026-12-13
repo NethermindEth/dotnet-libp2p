@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Nethermind.Libp2p.Core;
@@ -50,14 +49,14 @@ public class PingProtocolDialTests
     {
         public byte[] Payload { get; private set; } = [];
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             Payload = bytes.ToArray();
             return ValueTask.FromResult(IOResult.Ok);
         }
 
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
-            => ValueTask.FromResult(new ReadResult { Result = IOResult.Ok, Data = new ReadOnlySequence<byte>(Payload) });
+            => ValueTask.FromResult(new ReadResult { Result = IOResult.Ok, Data = Payload });
 
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => ValueTask.FromResult(IOResult.Ok);
         public ValueTask CloseAsync() => ValueTask.CompletedTask;

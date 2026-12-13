@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
@@ -59,7 +58,7 @@ public class MultistreamBoundsTests
             byte[] prefix = overflow ? [0xff, 0xff, 0xff, 0xff, 0x7f] : [0x81, 0x08];
             // This body cannot be consumed by the rejecting reader. Abort must release its writer.
             byte[] frame = coalesced ? [.. prefix, 0x61, 0x62, 0x63, 0x0a] : prefix;
-            write = remote.WriteAsync(new ReadOnlySequence<byte>(frame)).AsTask();
+            write = remote.WriteAsync(frame).AsTask();
             await negotiation.WaitAsync(TimeSpan.FromSeconds(2));
             IOResult writeResult = await write.WaitAsync(TimeSpan.FromSeconds(2));
 

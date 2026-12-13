@@ -6,7 +6,6 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.WebRtc.Internals;
 using NSubstitute;
 using SIPSorcery.Net;
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -466,15 +465,15 @@ public class WebRtcDirectIntegrationTests
     /// <summary>Round-trips a payload over one stream, so both directions of it are exercised.</summary>
     private static async Task EchoAsync(IChannel from, IChannel to, byte[] payload, CancellationToken token)
     {
-        Assert.That(await from.WriteAsync(new ReadOnlySequence<byte>(payload), token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await from.WriteAsync(payload, token), Is.EqualTo(IOResult.Ok));
         Assert.That(await ReadExactlyAsync(to, payload.Length, token), Is.EqualTo(payload));
-        Assert.That(await to.WriteAsync(new ReadOnlySequence<byte>(payload), token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await to.WriteAsync(payload, token), Is.EqualTo(IOResult.Ok));
         Assert.That(await ReadExactlyAsync(from, payload.Length, token), Is.EqualTo(payload));
     }
 
     private static async Task<byte[]> ReadExactlyAsync(IChannel channel, int length, CancellationToken token)
     {
-        ReadResult result = await channel.ReadAsync(length, ReadBlockingMode.WaitAll, token);
+        using ReadResult result = await channel.ReadAsync(length, ReadBlockingMode.WaitAll, token);
         Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
         return result.Data.ToArray();
     }

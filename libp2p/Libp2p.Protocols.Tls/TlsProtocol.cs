@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 using Google.Protobuf;
-using System.Buffers;
 using System.Net.Security;
 using Nethermind.Libp2p.Protocols.Quic;
 using System.Security.Cryptography.X509Certificates;
@@ -231,28 +230,10 @@ public class TlsProtocol : IConnectionProtocol
 
         async Task<bool> WriteAsync()
         {
-            await foreach (ReadResult read in upChannel.ReadAllOwnedAsync(token))
+            await foreach (ReadResult read in upChannel.ReadAllAsync(token))
             {
-                ReadOnlySequence<byte> data = read.Data;
-                if (data.IsSingleSegment)
-                {
-                    await sslStream.WriteAsync(data.First, token);
-                }
-                else
-                {
-                    // SslStream encrypts the input before WriteAsync completes, so the scratch is free afterwards.
-                    int length = checked((int)data.Length);
-                    byte[] scratch = ArrayPool<byte>.Shared.Rent(length);
-                    try
-                    {
-                        data.CopyTo(scratch);
-                        await sslStream.WriteAsync(scratch.AsMemory(0, length), token);
-                    }
-                    finally
-                    {
-                        ArrayPool<byte>.Shared.Return(scratch);
-                    }
-                }
+                // SslStream encrypts the input before WriteAsync completes, so the read can be released afterwards.
+                await sslStream.WriteAsync(read.Data, token);
                 await sslStream.FlushAsync(token);
             }
             await sslStream.ShutdownAsync();

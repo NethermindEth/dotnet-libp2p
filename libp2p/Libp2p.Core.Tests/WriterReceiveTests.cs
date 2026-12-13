@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Diagnostics.Metrics;
 using System.Runtime.InteropServices;
-using Nethermind.Channels;
+using Nethermind.Libp2p.Channels;
 using Nethermind.Libp2p.Core.Metrics;
 
 namespace Nethermind.Libp2p.Core.Tests;
@@ -23,7 +22,7 @@ public class WriterReceiveTests
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
         byte[] expected = Enumerable.Range(0, capacity * 2 + 3).Select(i => (byte)(i % 251)).ToArray();
         int offset = 0;
-        Task<ReadResult> reading = channel.Reverse.ReadOwnedAsync(expected.Length, token: deadline.Token).AsTask();
+        Task<ReadResult> reading = channel.Reverse.ReadAsync(expected.Length, token: deadline.Token).AsTask();
         try
         {
             IOResult result = await writer.WriteFromAsync((memory, token) =>
@@ -43,13 +42,8 @@ public class WriterReceiveTests
             Assert.That(read.IsOwned, Is.True);
             Assert.That(read.Data.ToArray(), Is.EqualTo(expected));
 
-            HashSet<byte[]> arrays = new(ReferenceEqualityComparer.Instance);
-            foreach (ReadOnlyMemory<byte> memory in read.Data)
-            {
-                Assert.That(MemoryMarshal.TryGetArray(memory, out ArraySegment<byte> segment), Is.True);
-                arrays.Add(segment.Array!);
-            }
-            Assert.That(arrays.Sum(array => array.Length), Is.LessThanOrEqualTo(Math.Max(16, expected.Length * 4)),
+            Assert.That(MemoryMarshal.TryGetArray(read.Data, out ArraySegment<byte> storage), Is.True);
+            Assert.That(storage.Array!.Length, Is.LessThanOrEqualTo(Math.Max(16, expected.Length * 4)),
                 "Backing storage must grow with payload bytes, including geometric growth and pool bucket rounding.");
 
             // EOF in the source must not close the channel; another pump can write to it.
@@ -59,7 +53,7 @@ public class WriterReceiveTests
                 memory.Span.Fill(0xff);
                 return ValueTask.FromResult(memory.Length);
             }, capacity, deadline.Token).AsTask();
-            using ReadResult laterRead = await channel.Reverse.ReadOwnedAsync(capacity, token: deadline.Token);
+            using ReadResult laterRead = await channel.Reverse.ReadAsync(capacity, token: deadline.Token);
             Assert.That(laterRead.Data.ToArray(), Is.All.EqualTo((byte)0xff));
             Assert.That(await laterWrite, Is.EqualTo(IOResult.Ok));
             await channel.CloseAsync();
@@ -87,23 +81,18 @@ public class WriterReceiveTests
         }, capacity, deadline.Token).AsTask();
         try
         {
-            using ReadResult head = await channel.Reverse.ReadOwnedAsync(capacity - 1, token: deadline.Token);
-            using ReadResult boundary = await channel.Reverse.ReadOwnedAsync(2, token: deadline.Token);
-            using ReadResult tail = await channel.Reverse.ReadOwnedAsync(capacity - 1, token: deadline.Token);
+            using ReadResult head = await channel.Reverse.ReadAsync(capacity - 1, token: deadline.Token);
+            using ReadResult boundary = await channel.Reverse.ReadAsync(2, token: deadline.Token);
+            using ReadResult tail = await channel.Reverse.ReadAsync(capacity - 1, token: deadline.Token);
             Assert.That(await pumping, Is.EqualTo(IOResult.Ok));
             await channel.CloseAsync();
             Assert.That(head.Data.ToArray(), Is.EqualTo(Enumerable.Range(0, 7).Select(i => (byte)i)));
             Assert.That(boundary.Data.ToArray(), Is.EqualTo(new byte[] { 7, 8 }));
             Assert.That(tail.Data.ToArray(), Is.EqualTo(Enumerable.Range(9, 7).Select(i => (byte)i)));
 
-            HashSet<byte[]> arrays = new(ReferenceEqualityComparer.Instance);
-            foreach (ReadOnlyMemory<byte> memory in boundary.Data)
-            {
-                Assert.That(MemoryMarshal.TryGetArray(memory, out ArraySegment<byte> segment), Is.True);
-                arrays.Add(segment.Array!);
-            }
             Assert.That(boundary.IsOwned, Is.True);
-            Assert.That(arrays.Sum(array => array.Length), Is.LessThanOrEqualTo(16),
+            Assert.That(MemoryMarshal.TryGetArray(boundary.Data, out ArraySegment<byte> storage), Is.True);
+            Assert.That(storage.Array!.Length, Is.LessThanOrEqualTo(16),
                 "Combining small boundary fragments must not retain an entire receive buffer per byte.");
         }
         finally
@@ -128,10 +117,10 @@ public class WriterReceiveTests
         {
             Assert.That(calls, Is.EqualTo(1));
             Assert.That(pumping.IsCompleted, Is.False);
-            using ReadResult head = await channel.Reverse.ReadOwnedAsync(2, token: deadline.Token);
+            using ReadResult head = await channel.Reverse.ReadAsync(2, token: deadline.Token);
             Assert.That(calls, Is.EqualTo(1));
             Assert.That(pumping.IsCompleted, Is.False);
-            using ReadResult tail = await channel.Reverse.ReadOwnedAsync(2, token: deadline.Token);
+            using ReadResult tail = await channel.Reverse.ReadAsync(2, token: deadline.Token);
             Assert.That(await pumping, Is.EqualTo(IOResult.Ok));
             Assert.That(head.Data.ToArray(), Is.EqualTo(new byte[] { 3, 7 }));
             Assert.That(tail.Data.ToArray(), Is.EqualTo(new byte[] { 11, 19 }));
@@ -184,7 +173,7 @@ public class WriterReceiveTests
         }, 8, cancellation.Token).AsTask();
         try
         {
-            using ReadResult read = await channel.Reverse.ReadOwnedAsync(1, token: deadline.Token);
+            using ReadResult read = await channel.Reverse.ReadAsync(1, token: deadline.Token);
             await receiving.Task.WaitAsync(deadline.Token);
             if (cancel) cancellation.Cancel();
             else resume.TrySetResult();
@@ -254,9 +243,9 @@ public class WriterReceiveTests
     }
 
     [Test]
-    public async Task LegacyWriterKeepsStableBytesWhenTheSourceReusesItsBuffer()
+    public async Task WriterWithoutOwnershipKeepsStableBytesWhenTheSourceReusesItsBuffer()
     {
-        LegacyWriter writer = new();
+        WriterWithoutOwnership writer = new();
         int received = 0;
         IOResult result = await ((IWriter)writer).WriteFromAsync((memory, _) =>
         {
@@ -295,7 +284,7 @@ public class WriterReceiveTests
         }, 8, deadline.Token).AsTask();
         try
         {
-            using ReadResult read = await channel.Reverse.ReadOwnedAsync(3, token: deadline.Token);
+            using ReadResult read = await channel.Reverse.ReadAsync(3, token: deadline.Token);
             using PooledBuffer.Slice retained = read.ToSlice();
             PooledBuffer owner = retained.Owner;
             Assert.That(Assert.ThrowsAsync<InvalidOperationException>(async () => await pumping.WaitAsync(deadline.Token)), Is.SameAs(failure));
@@ -312,10 +301,10 @@ public class WriterReceiveTests
         }
     }
 
-    private sealed class LegacyWriter : IWriter
+    private sealed class WriterWithoutOwnership : IWriter
     {
-        public List<ReadOnlySequence<byte>> Published { get; } = [];
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public List<ReadOnlyMemory<byte>> Published { get; } = [];
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             Published.Add(bytes);
             return ValueTask.FromResult(IOResult.Ok);
@@ -326,7 +315,7 @@ public class WriterReceiveTests
 
     private sealed class RejectingWriter(IOResult result) : IWriter
     {
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
             => ValueTask.FromResult(result);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default)
             => throw new AssertionException("The pump must not write EOF.");

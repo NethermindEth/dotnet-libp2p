@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 
@@ -15,16 +14,6 @@ internal struct YamuxHeader
     [FieldOffset(2)] public YamuxHeaderFlags Flags;
     [FieldOffset(4)] public int StreamID;
     [FieldOffset(8)] public int Length;
-
-    public static YamuxHeader FromBytes(in ReadOnlySequence<byte> data)
-    {
-        if (data.IsSingleSegment)
-            return FromBytes(data.FirstSpan);
-
-        Span<byte> header = stackalloc byte[12];
-        data.Slice(0, header.Length).CopyTo(header);
-        return FromBytes(header);
-    }
 
     public static YamuxHeader FromBytes(ReadOnlySpan<byte> data)
     {

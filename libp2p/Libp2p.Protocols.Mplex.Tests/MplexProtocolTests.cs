@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
@@ -231,7 +230,7 @@ internal class MplexProtocolTests
         await fixture.SendFrameAsync(3, MplexFlag.ResetInitiator);
         await fixture.AwaitApplicationCompletionAsync(stream.Application);
         Assert.That((await stream.Application.ReadAsync(1, token: fixture.Token)).Result, Is.EqualTo(IOResult.Aborted));
-        Assert.That(await stream.Application.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 4 }), fixture.Token),
+        Assert.That(await stream.Application.WriteAsync(new byte[] { 4 }, fixture.Token),
             Is.AnyOf(IOResult.Ended, IOResult.Aborted));
     }
 
@@ -390,7 +389,7 @@ internal class MplexProtocolTests
             {
                 int length = Math.Min(chunkLength, payload.Length - offset);
                 byte[] frame = new MplexFrame(11, MplexFlag.MessageInitiator, length)
-                    .Encode(new ReadOnlySequence<byte>(payload.AsMemory(offset, length)));
+                    .Encode(payload.AsSpan(offset, length));
                 await fixture.SendBytesAsync(frame.AsMemory(0, 1));
                 await fixture.SendBytesAsync(frame.AsMemory(1, 2));
                 await fixture.SendBytesAsync(frame.AsMemory(3));
@@ -507,7 +506,7 @@ internal class MplexProtocolTests
         OpenedStream stream = await fixture.OpenRemoteAsync(0);
         byte[] payload = CreatePayload(MplexFrame.MaxPayloadLength + 1031, 53);
         Task<IOResult> writing = fixture.WriteAsync(stream.Application, payload);
-        ReadResult firstHeaderByte = await fixture.Remote.ReadAsync(1, token: fixture.Token);
+        using ReadResult firstHeaderByte = await fixture.Remote.ReadAsync(1, token: fixture.Token);
         Assert.That(firstHeaderByte.Result, Is.EqualTo(IOResult.Ok));
         Assert.That(firstHeaderByte.Data.ToArray(), Is.EqualTo(new[] { (byte)MplexFlag.MessageReceiver }));
         Assert.That(await writing.WaitAsync(fixture.Token), Is.EqualTo(IOResult.Ok));
@@ -796,7 +795,7 @@ internal class MplexProtocolTests
         await fixture.SendFrameAsync(664, MplexFlag.NewStream);
         await fixture.WaitUntilAsync(() => fixture.Log.Warnings.Count == 1);
         Task<IOResult> blockedInbound = fixture.WriteAsync(fixture.Remote,
-            new MplexFrame(0, MplexFlag.MessageInitiator, 1).Encode(new ReadOnlySequence<byte>(new byte[] { 9 })));
+            new MplexFrame(0, MplexFlag.MessageInitiator, 1).Encode(new byte[] { 9 }));
         Assert.That(blockedInbound.IsCompleted, Is.False, "All 1,088 reset obligations are owned and the reader is waiting for a rejection permit.");
         Assert.That(fixture.Connection.PendingResetCount, Is.EqualTo(1088));
 
@@ -883,7 +882,7 @@ internal class MplexProtocolTests
             Assert.That(warning["Budget"], Is.EqualTo(MplexProtocol.MaxRejectedResets));
         });
         Task<IOResult> blockedInbound = fixture.WriteAsync(fixture.Remote,
-            new MplexFrame(1, MplexFlag.MessageInitiator, 1).Encode(new ReadOnlySequence<byte>(new byte[] { 9 })));
+            new MplexFrame(1, MplexFlag.MessageInitiator, 1).Encode(new byte[] { 9 }));
         Assert.That(blockedInbound.IsCompleted, Is.False, "The reader is paused with all rejection permits owned.");
         await backlog[0].Application.AbortAsync();
         await fixture.WaitUntilAsync(() => fixture.Connection.RetiredStreamCount == 1);
@@ -1242,12 +1241,12 @@ internal class MplexProtocolTests
         public async Task SendFrameAsync(ulong id, MplexFlag flag, byte[]? payload = null, bool expectDisconnect = false)
         {
             payload ??= [];
-            await SendBytesAsync(new MplexFrame(id, flag, payload.Length).Encode(new ReadOnlySequence<byte>(payload)), expectDisconnect);
+            await SendBytesAsync(new MplexFrame(id, flag, payload.Length).Encode(payload), expectDisconnect);
         }
 
         public async Task SendBytesAsync(ReadOnlyMemory<byte> bytes, bool expectDisconnect = false)
         {
-            IOResult result = await Remote.WriteAsync(new ReadOnlySequence<byte>(bytes), Token);
+            IOResult result = await Remote.WriteAsync(bytes, Token);
             // Protocol rejection can abort the transport before the consumed write is acknowledged.
             if (expectDisconnect) Assert.That(result, Is.AnyOf(IOResult.Ok, IOResult.Ended, IOResult.Aborted));
             else Assert.That(result, Is.EqualTo(IOResult.Ok));
@@ -1272,7 +1271,7 @@ internal class MplexProtocolTests
         }
 
         public Task<IOResult> WriteAsync(IChannel channel, byte[] payload)
-            => Track(channel.WriteAsync(new ReadOnlySequence<byte>(payload), Token).AsTask());
+            => Track(channel.WriteAsync(payload, Token).AsTask());
 
         public TTask Track<TTask>(TTask task) where TTask : Task
         {
@@ -1364,7 +1363,7 @@ internal class MplexProtocolTests
     {
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
             => inner.ReadAsync(length, blockingMode, token);
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => inner.WriteAsync(bytes, token);
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => inner.WriteAsync(bytes, token);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => inner.WriteEofAsync(token);
         public ValueTask CloseReadAsync() => inner.CloseReadAsync();
         public ValueTask CloseAsync() => inner.CloseAsync();

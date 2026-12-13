@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
@@ -212,7 +211,7 @@ public class RequestResponseProtocol<TRequest, TResponse> : ISessionProtocol<TRe
         output.WriteLength(length);
         message.WriteTo(output);
         output.CheckNoSpaceLeft();
-        return channel.WriteAsync(new ReadOnlySequence<byte>(buffer));
+        return channel.WriteAsync(buffer);
     }
 
     private void RecordReadTimeout(string direction)

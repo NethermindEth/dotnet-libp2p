@@ -4,7 +4,6 @@
 using BenchmarkDotNet.Running;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Benchmarks;
-using System.Buffers;
 using System.Diagnostics;
 
 if (args.Length > 0)
@@ -27,7 +26,7 @@ _ = Task.Run(async () =>
         try
         {
             byte[] array = new byte[PacketSize];
-            await chan.WriteAsync(new ReadOnlySequence<byte>(array.AsMemory()));
+            await chan.WriteAsync(array.AsMemory());
         }
         catch
         {
@@ -40,7 +39,7 @@ _ = Task.Run(async () =>
 await Task.Run(async () =>
 {
     Stopwatch s = Stopwatch.StartNew();
-    ReadOnlySequence<byte> d;
+    ReadOnlyMemory<byte> d;
 
     long j = 0;
     long i = 0;

@@ -4,7 +4,6 @@
 using Google.Protobuf;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Protocols.Pubsub.Dto;
-using System.Buffers;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -117,7 +116,7 @@ public class DispatchRegressionTests
         private readonly TestChannel inner = new();
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Writes;
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             Interlocked.Increment(ref Writes);
             ValueTask<IOResult> result = inner.WriteAsync(bytes, token);

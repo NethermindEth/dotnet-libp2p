@@ -1,11 +1,13 @@
 // SPDX-FileCopyrightText: 2025 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
+using Multiformats.Address;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Pubsub;
 using Nethermind.Libp2p.Protocols.PubsubPeerDiscovery;
+using Nethermind.Libp2p.Protocols.PubsubPeerDiscovery.Dto;
 using NUnit.Framework;
 
 namespace Libp2p.Protocols.PubsubPeerDiscovery.E2eTests;
@@ -61,21 +63,34 @@ public class NetworkDiscoveryTests
         _ = await test.Peers[1].DialAsync([.. test.Peers[0].ListenAddresses]);
 
         // Observe the announcements peer 1 sends to peer 0 on the discovery topic.
-        TaskCompletionSource announced = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource<byte[]> announced = new(TaskCreationOptions.RunContinuationsAsynchronously);
         ITopic topic = test.Routers[0].GetTopic(test.DefaultDiscoverySettings.Topics[0]);
-        topic.OnMessage += (_, _) => announced.TrySetResult();
+        topic.OnMessage += (_, payload) => announced.TrySetResult(payload);
 
-        for (int i = 0; i < 2; i++)
-            test.Discovery[i] = new PubsubPeerDiscoveryProtocol(test.Routers[i], test.PeerStores[i], test.DefaultDiscoverySettings, test.Peers[i]);
+        // Isolate discovery from the addresses exchanged by Identify on connection.
+        PeerStore receiverStore = new();
+        TaskCompletionSource discovered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        receiverStore.OnNewPeer += _ => discovered.TrySetResult();
+        test.Discovery[0] = new(test.Routers[0], receiverStore, test.DefaultDiscoverySettings, test.Peers[0]);
+        test.Discovery[1] = new(test.Routers[1], test.PeerStores[1], test.DefaultDiscoverySettings, test.Peers[1]);
 
         await test.Discovery[0].StartDiscoveryAsync(test.Peers[0].ListenAddresses);
         await Task.Delay(1000); // let peer 1 learn that peer 0 is subscribed
-        await test.Discovery[1].StartDiscoveryAsync(test.Peers[1].ListenAddresses);
+        PeerId senderId = test.Peers[1].Identity.PeerId;
+        const string bareEndpoint = "/ip4/127.0.0.1/tcp/1";
+        Multiaddress bareAddress = Multiaddress.Decode(bareEndpoint);
+        string completeAddress = $"/ip4/127.0.0.1/tcp/2/p2p/{senderId}";
+        string[] expectedAddresses = [$"{bareEndpoint}/p2p/{senderId}", completeAddress];
+        await test.Discovery[1].StartDiscoveryAsync([bareAddress, Multiaddress.Decode(completeAddress)]);
 
-        await announced.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Peer announcement = Peer.Parser.ParseFrom(await announced.Task.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.That(announcement.Addrs.Select(a => Multiaddress.Decode(a.ToByteArray()).ToString()),
+            Is.EqualTo(expectedAddresses));
+        await discovered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.That(receiverStore.TryGetPeerInfo(senderId, out PeerMetadata? discoveredPeer), Is.True);
+        Assert.That(discoveredPeer?.Addresses?.Select(a => a.ToString()), Is.EquivalentTo(expectedAddresses));
+        Assert.That(bareAddress.ToString(), Is.EqualTo(bareEndpoint));
 
-        // The announcement must have populated peer 0's PeerStore with peer 1, and vice versa.
-        Assert.That(test.PeerStores[0].TryGetPeerInfo(test.Peers[1].Identity.PeerId, out _), Is.True, "peer 0 did not discover peer 1");
         Assert.That(test.PeerStores[1].TryGetPeerInfo(test.Peers[0].Identity.PeerId, out _), Is.True, "peer 1 did not discover peer 0");
     }
 }

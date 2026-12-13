@@ -3,7 +3,6 @@
 
 using Multiformats.Address;
 using Nethermind.Libp2p.Core.Discovery;
-using System.Buffers;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
 
@@ -36,7 +35,7 @@ public class PubsubSessionFailureTests
         {
             await new GossipsubProtocolV12(router).ListenAsync(channel, context).WaitAsync(TestContext.CurrentContext.CancellationToken);
             await channel.CompleteProtocolAsync();
-            ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
+            using ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
             Assert.That(remote.Result, Is.EqualTo(IOResult.Aborted));
         }
         finally
@@ -70,7 +69,7 @@ public class PubsubSessionFailureTests
             await listen.WaitAsync(TestContext.CurrentContext.CancellationToken);
             await channel.CompleteProtocolAsync();
 
-            ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
+            using ReadResult remote = await channel.Reverse.ReadAsync(1, ReadBlockingMode.DoNotWait);
             Assert.That(remote.Result, Is.EqualTo(outboundClosed ? IOResult.Aborted : IOResult.Ended));
         }
         finally
@@ -93,7 +92,7 @@ public class PubsubSessionFailureTests
         ISessionContext context = Substitute.For<ISessionContext>();
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         context.Activity.Returns(activity);
-        context.DialAsync(Arg.Any<ISessionProtocol>()).Returns(Task.CompletedTask);
+        context.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>()).Returns(Task.CompletedTask);
         CancelableReadChannel channel = new();
 
         Task listen = new FloodsubProtocol(router).ListenAsync(channel, context);
@@ -122,7 +121,7 @@ public class PubsubSessionFailureTests
             return new(_read.Task);
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => throw new NotSupportedException();
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => throw new NotSupportedException();
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => throw new NotSupportedException();
         public ValueTask CloseAsync() => AbortAsync();
         public ValueTask AbortAsync()
@@ -152,8 +151,9 @@ public class PubsubSessionFailureTests
         await router.StartAsync(localPeer, cts.Token);
 
         TaskCompletionSource outboundClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { });
-        Action suppressReconnection = router.InboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, new TaskCompletionSource().Task, () => Task.CompletedTask).SuppressReconnection;
+        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { }, ConnectionDirection.Outbound);
+        Action suppressReconnection = router.InboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, new TaskCompletionSource().Task,
+            () => Task.CompletedTask, ConnectionDirection.Outbound).SuppressReconnection;
         outboundClosed.SetResult();
         while (((IRoutingStateContainer)router).ConnectedPeers.Count != 0)
         {
@@ -184,8 +184,9 @@ public class PubsubSessionFailureTests
         await router.StartAsync(localPeer, cts.Token);
 
         TaskCompletionSource outboundClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { });
-        Action suppressReconnection = router.InboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, new TaskCompletionSource().Task, () => Task.CompletedTask).SuppressReconnection;
+        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { }, ConnectionDirection.Outbound);
+        Action suppressReconnection = router.InboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, new TaskCompletionSource().Task,
+            () => Task.CompletedTask, ConnectionDirection.Outbound).SuppressReconnection;
         outboundClosed.SetResult();
         await dialStarted.Task.WaitAsync(cts.Token);
 
@@ -272,7 +273,7 @@ public class PubsubSessionFailureTests
 
         Multiaddress remoteAddress = TestPeers.Multiaddr(2);
         TaskCompletionSource streamClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, streamClosed.Task, _ => { });
+        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, streamClosed.Task, _ => { }, ConnectionDirection.Outbound);
         streamClosed.SetResult();
         Assert.That(SpinWait.SpinUntil(() =>
         {
@@ -300,6 +301,7 @@ public class PubsubSessionFailureTests
 
         ISession session = Substitute.For<ISession>();
         session.RemoteAddress.Returns(remoteAddress);
+        session.RemotePeerId.Returns(remoteAddress.GetPeerId()!);
         TaskCompletionSource setupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource setupFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         session.DialAsync<FloodsubProtocol>(Arg.Any<CancellationToken>()).Returns(_ =>
@@ -311,8 +313,9 @@ public class PubsubSessionFailureTests
         await router.StartAsync(localPeer, cts.Token);
 
         TaskCompletionSource outboundClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { });
-        Action suppressReconnection = router.InboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, new TaskCompletionSource().Task, () => Task.CompletedTask).SuppressReconnection;
+        router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { }, ConnectionDirection.Outbound);
+        Action suppressReconnection = router.InboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, new TaskCompletionSource().Task,
+            () => Task.CompletedTask, ConnectionDirection.Outbound).SuppressReconnection;
         outboundClosed.SetResult();
         await setupStarted.Task.WaitAsync(cts.Token);
 
@@ -335,6 +338,7 @@ public class PubsubSessionFailureTests
         Multiaddress remoteAddress = TestPeers.Multiaddr(2);
         ISession session = Substitute.For<ISession>();
         session.RemoteAddress.Returns(remoteAddress);
+        session.RemotePeerId.Returns(remoteAddress.GetPeerId()!);
         localPeer.DialAsync(Arg.Any<Multiaddress[]>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult(session));
         await router.StartAsync(localPeer);
 
@@ -357,6 +361,7 @@ public class PubsubSessionFailureTests
         store.SetSupportedProtocols(remoteAddress.GetPeerId()!, [PubsubRouter.FloodsubProtocolVersion]);
         ISession session = Substitute.For<ISession>();
         session.RemoteAddress.Returns(remoteAddress);
+        session.RemotePeerId.Returns(remoteAddress.GetPeerId()!);
         TaskCompletionSource setupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource setupFinished = new(TaskCreationOptions.RunContinuationsAsynchronously);
         session.DialAsync<FloodsubProtocol>(Arg.Any<CancellationToken>()).Returns(_ =>
@@ -413,17 +418,18 @@ public class PubsubSessionFailureTests
         using Activity activity = new Activity("pubsub-listen").Start();
         ISessionContext context = Substitute.For<ISessionContext>();
         context.State.Returns(new State { RemoteAddress = remoteAddress });
+        context.Direction.Returns(ConnectionDirection.Outbound);
         context.Activity.Returns(activity);
         TestChannel channel = new();
         TaskCompletionSource outboundClosed = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OpenOutbound() => router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { });
+        void OpenOutbound() => router.OutboundConnection(remoteAddress, PubsubRouter.FloodsubProtocolVersion, outboundClosed.Task, _ => { }, ConnectionDirection.Outbound);
         if (outboundFirst)
         {
             OpenOutbound();
         }
         else
         {
-            context.DialAsync(Arg.Any<ISessionProtocol>()).Returns(_ =>
+            context.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>()).Returns(_ =>
             {
                 OpenOutbound();
                 return Task.CompletedTask;
@@ -444,7 +450,7 @@ public class PubsubSessionFailureTests
             }
             else
             {
-                await channel.Reverse().WriteAsync(new ReadOnlySequence<byte>(frame), cts.Token);
+                await channel.Reverse().WriteAsync(frame, cts.Token);
             }
             await listen.WaitAsync(cts.Token);
             outboundClosed.TrySetResult();

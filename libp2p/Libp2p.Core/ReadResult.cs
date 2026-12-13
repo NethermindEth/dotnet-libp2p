@@ -1,10 +1,9 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
-
 namespace Nethermind.Libp2p.Core;
 
+/// <summary>A contiguous read and its storage lease. Dispose it once the data is no longer used.</summary>
 public readonly struct ReadResult : IDisposable
 {
     private readonly Channels.ReadResult _owned;
@@ -12,13 +11,18 @@ public readonly struct ReadResult : IDisposable
     public static ReadResult Cancelled = new() { Result = IOResult.Cancelled };
     public static ReadResult Aborted = new() { Result = IOResult.Aborted };
 
-    public static ReadResult Empty = new() { Result = IOResult.Ok, Data = new ReadOnlySequence<byte>() };
+    public static ReadResult Empty = new() { Result = IOResult.Ok, Data = ReadOnlyMemory<byte>.Empty };
     public IOResult Result { get; init; }
-    public ReadOnlySequence<byte> Data
+
+    /// <summary>The contents as one region. Pooled contents are valid until disposal.</summary>
+    public ReadOnlyMemory<byte> Data
     {
-        get => _owned.Sequence;
+        get => _owned.Data;
         init => _owned = Channels.ReadResult.Ok(value);
     }
+
+    public ReadOnlySpan<byte> Span => _owned.Span;
+    public int Length => _owned.Length;
 
     /// <summary>Whether this result retains pooled storage that requires disposal.</summary>
     public bool IsOwned => _owned.IsOwned;
@@ -28,7 +32,7 @@ public readonly struct ReadResult : IDisposable
     public Channels.PooledBuffer.Slice ToSlice() => _owned.ToSlice();
 
     /// <summary>Forwards the data as one write. The caller can dispose this read as soon as the method returns.</summary>
-    /// <remarks>The writer retains pooled data or receives a stable copy. Borrowed data keeps its original segments.</remarks>
+    /// <remarks>The writer retains pooled data or receives a stable copy.</remarks>
     /// <returns>The destination's write status, or an unsuccessful read's status without writing to the destination.</returns>
     public ValueTask<IOResult> WriteToAsync(IWriter writer, CancellationToken token = default)
     {
@@ -48,7 +52,7 @@ public readonly struct ReadResult : IDisposable
     internal static ReadResult FromOwned(Channels.ReadResult result) => new(result);
 
     /// <summary>Creates a successful read over stable borrowed data.</summary>
-    public static ReadResult Ok(ReadOnlySequence<byte> data) => new() { Result = IOResult.Ok, Data = data };
+    public static ReadResult Ok(ReadOnlyMemory<byte> data) => new() { Result = IOResult.Ok, Data = data };
 
     /// <summary>Creates a successful read that takes ownership of the supplied slice.</summary>
     /// <remarks>Dispose the result to release the slice. A reader can pass a fresh slice such as <c>buffer[..length]</c>.</remarks>

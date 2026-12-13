@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2023 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Google.Protobuf;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
@@ -47,7 +46,7 @@ public class PlainTextProtocol(TimeProvider? timeProvider = null) : SymmetricPro
         byte[] sizeBuf = new byte[sizeOfSize];
         int offset1 = 0;
         VarInt.Encode(size, sizeBuf, ref offset1);
-        await channel.WriteAsync(new ReadOnlySequence<byte>(sizeBuf.Concat(buf).ToArray()));
+        await channel.WriteAsync(sizeBuf.Concat(buf).ToArray());
 
         Exchange dest = await ReadExchangeAsync(channel);
         SetRemoteIdentity(context, dest);

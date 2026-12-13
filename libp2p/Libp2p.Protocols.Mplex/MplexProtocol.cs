@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols.Mplex;
-using System.Buffers;
 using System.Threading.Channels;
 using ChannelClosedException = Nethermind.Libp2p.Core.Exceptions.ChannelClosedException;
 
@@ -292,8 +291,10 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
                     bool queued = false;
                     try
                     {
-                        // IChannel readers may retain data after WriteAsync returns; pooled memory cannot cross it.
-                        byte[] payload = (await transport.ReadAsync(frame.Length, token: _stop.Token).OrThrow()).ToArray();
+                        // The payload is queued beyond this read, so it leaves the pooled storage here.
+                        byte[] payload;
+                        using (ReadResult read = await transport.ReadAsync(frame.Length, token: _stop.Token))
+                            payload = read.OrThrow().ToArray();
                         queued = stream.Incoming.Writer.TryWrite(payload);
                         if (!queued && !stream.DiscardIncoming) CancelStream(stream);
                     }
@@ -310,7 +311,8 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
             while (length != 0)
             {
                 int count = Math.Min(length, MaxOutgoingFrameLength);
-                await transport.ReadAsync(count, token: _stop.Token).OrThrow();
+                using ReadResult discarded = await transport.ReadAsync(count, token: _stop.Token);
+                discarded.OrThrow();
                 length -= count;
             }
         }
@@ -348,16 +350,14 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
                 await Task.WhenAny(transfer, channelClosed.Task).WaitAsync(stream.Stop.Token);
                 if (up.GetAwaiter().IsCompleted)
                 {
-                    if ((await up.ReadAsync(0, ReadBlockingMode.DoNotWait)).Result == IOResult.Aborted)
-                        throw new ChannelAbortedException();
+                    if (await IsAbortedAsync(up)) throw new ChannelAbortedException();
                     StopDelivery(stream);
                 }
                 await transfer.WaitAsync(stream.Stop.Token);
                 // The transfer can win the race with the completion callback after a local abort.
                 // Observe the channel itself before treating both completed pumps as a clean close.
                 await channelClosed.Task.WaitAsync(stream.Stop.Token);
-                if ((await up.ReadAsync(0, ReadBlockingMode.DoNotWait)).Result == IOResult.Aborted)
-                    throw new ChannelAbortedException();
+                if (await IsAbortedAsync(up)) throw new ChannelAbortedException();
                 completed = true;
             }
             catch (Exception exception)
@@ -420,7 +420,7 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
                 {
                     if (!stream.DiscardIncoming)
                     {
-                        IOResult result = await up.WriteAsync(new ReadOnlySequence<byte>(payload), stream.Stop.Token);
+                        IOResult result = await up.WriteAsync(payload, stream.Stop.Token);
                         stream.Stop.Token.ThrowIfCancellationRequested();
                         if (result is IOResult.Ended or IOResult.Aborted)
                             StopDelivery(stream);
@@ -439,6 +439,12 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
             }
         }
 
+        private static async ValueTask<bool> IsAbortedAsync(IChannel channel)
+        {
+            using ReadResult status = await channel.ReadAsync(0, ReadBlockingMode.DoNotWait);
+            return status.Result == IOResult.Aborted;
+        }
+
         private void StopDelivery(StreamState stream)
         {
             // Full application completion (or CloseReadAsync) stops incoming delivery, while
@@ -449,23 +455,24 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
 
         private async Task ReadApplicationAsync(StreamState stream, IChannel up)
         {
-            await foreach (ReadOnlySequence<byte> bytes in up.ReadAllAsync(stream.Stop.Token))
+            await foreach (ReadResult read in up.ReadAllAsync(stream.Stop.Token))
             {
-                ReadOnlySequence<byte> remaining = bytes;
+                ReadOnlyMemory<byte> remaining = read.Data;
                 while (!remaining.IsEmpty)
                 {
-                    int length = (int)Math.Min(remaining.Length, _outgoingFrameLength);
-                    await SendAsync(stream, stream.Local ? MplexFlag.MessageInitiator : MplexFlag.MessageReceiver, remaining.Slice(0, length));
-                    remaining = remaining.Slice(length);
+                    int length = Math.Min(remaining.Length, _outgoingFrameLength);
+                    await SendAsync(stream, stream.Local ? MplexFlag.MessageInitiator : MplexFlag.MessageReceiver, remaining[..length]);
+                    remaining = remaining[length..];
                 }
             }
             await SendAsync(stream, stream.Local ? MplexFlag.CloseInitiator : MplexFlag.CloseReceiver, default);
         }
 
-        private async Task SendAsync(StreamState stream, MplexFlag flag, ReadOnlySequence<byte> payload)
+        // The frame is encoded before the first await, so the payload is not used once this method yields.
+        private async Task SendAsync(StreamState stream, MplexFlag flag, ReadOnlyMemory<byte> payload)
         {
             TaskCompletionSource<IOResult> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            OutgoingFrame frame = new(new MplexFrame(stream.Id, flag, (int)payload.Length).Encode(payload), stream, completion);
+            OutgoingFrame frame = new(new MplexFrame(stream.Id, flag, payload.Length).Encode(payload.Span), stream, completion);
             await _outgoing.Writer.WriteAsync(frame, stream.Stop.Token);
             _writeReady.Writer.TryWrite(true);
             IOResult result = await completion.Task.WaitAsync(stream.Stop.Token);
@@ -570,7 +577,7 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
                         bool sent = false;
                         try
                         {
-                            IOResult result = await transport.WriteAsync(new ReadOnlySequence<byte>(reset.Bytes), _stop.Token);
+                            IOResult result = await transport.WriteAsync(reset.Bytes, _stop.Token);
                             if (result != IOResult.Ok) throw new ChannelAbortedException();
                             sent = true;
                         }
@@ -584,7 +591,7 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
                         {
                             if (!ordinary.Stream.Stop.IsCancellationRequested)
                             {
-                                result = await transport.WriteAsync(new ReadOnlySequence<byte>(ordinary.Bytes), _stop.Token);
+                                result = await transport.WriteAsync(ordinary.Bytes, _stop.Token);
                                 if (result != IOResult.Ok) throw new ChannelAbortedException();
                                 resetBurst = 0;
                             }

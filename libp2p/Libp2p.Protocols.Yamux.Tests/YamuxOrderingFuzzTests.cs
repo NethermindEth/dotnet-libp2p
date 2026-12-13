@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
@@ -46,7 +45,7 @@ public class YamuxOrderingFuzzTests
             // half-closed. Must be absorbed without fault or GoAway.
             byte[] late = [1, 2, 3, 4];
             await WriteHeaderAsync(remote, DataFor(1, late.Length), timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(late), timeout.Token),
+            Assert.That(await remote.WriteAsync(late, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             Assert.That(CountUps(ups), Is.EqualTo(1), "Parked cleanup must not duplicate the stream.");
             await WriteHeaderAsync(remote, FuzzPingSyn(41), timeout.Token);
@@ -61,11 +60,11 @@ public class YamuxOrderingFuzzTests
             await WaitForUpsAsync(ups, 2, timeout.Token);
             byte[] fresh = [5, 6, 7, 8];
             await WriteHeaderAsync(remote, DataFor(1, fresh.Length), timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(fresh), timeout.Token),
+            Assert.That(await remote.WriteAsync(fresh, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             TestChannel app2;
             lock (ups) { app2 = ups[1]; }
-            ReadOnlySequence<byte> received =
+            ReadOnlyMemory<byte> received =
                 await app2.Reverse().ReadAsync(fresh.Length, token: timeout.Token).OrThrow();
             Assert.That(received.ToArray(), Is.EqualTo(fresh));
         }
@@ -138,7 +137,7 @@ public class YamuxOrderingFuzzTests
             Assert.That(syn.StreamID, Is.EqualTo(1));
             Assert.That(syn.Flags, Is.EqualTo(YamuxHeaderFlags.Syn));
             TestChannel app = await WaitForUpsAsync(ups, 1, timeout.Token);
-            Assert.That(await app.Reverse().WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0xA5 }), timeout.Token),
+            Assert.That(await app.Reverse().WriteAsync(new byte[] { 0xA5 }, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             await transport.WriteBlocked.Task.WaitAsync(timeout.Token);
             await WriteHeaderAsync(remote, RstFor(syn.StreamID), timeout.Token);
@@ -181,7 +180,7 @@ public class YamuxOrderingFuzzTests
             while (offset < total)
             {
                 using CancellationTokenSource stall = new(TimeSpan.FromSeconds(2));
-                ReadResult headerRead = await remote.ReadAsync(12, token: stall.Token);
+                using ReadResult headerRead = await remote.ReadAsync(12, token: stall.Token);
                 if (headerRead.Result != IOResult.Ok)
                 {
                     // Sender stalled waiting for credit: grant more and retry.
@@ -196,10 +195,10 @@ public class YamuxOrderingFuzzTests
                 YamuxHeader header = YamuxHeader.FromBytes(headerRead.Data.ToArray());
                 if (header.Type == YamuxHeaderType.Data && header.Length > 0)
                 {
-                    ReadOnlySequence<byte> chunk =
+                    ReadOnlyMemory<byte> chunk =
                         await remote.ReadAsync(header.Length, token: timeout.Token).OrThrow();
-                    chunk.CopyTo(collected.AsSpan(offset));
-                    offset += (int)chunk.Length;
+                    chunk.CopyTo(collected.AsMemory(offset));
+                    offset += chunk.Length;
                 }
             }
             await send.WaitAsync(timeout.Token);
@@ -239,7 +238,7 @@ public class YamuxOrderingFuzzTests
                 byte[] slice = new byte[size];
                 payload.AsSpan(offset, size).CopyTo(slice);
                 await WriteHeaderAsync(remote, DataFor(1, size), timeout.Token);
-                Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(slice), timeout.Token),
+                Assert.That(await remote.WriteAsync(slice, timeout.Token),
                     Is.EqualTo(IOResult.Ok));
             }
             Assert.That(await collect.WaitAsync(timeout.Token), Is.EqualTo(payload));
@@ -347,7 +346,7 @@ public class YamuxOrderingFuzzTests
             YamuxHeader dataSyn = DataFor(rejectedDataId, 3);
             dataSyn.Flags = YamuxHeaderFlags.Syn;
             await WriteHeaderAsync(remote, dataSyn, timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0xAA, 0xBB, 0xCC }), timeout.Token),
+            Assert.That(await remote.WriteAsync(new byte[] { 0xAA, 0xBB, 0xCC }, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             Assert.That(await WaitForFlagAsync(outbound, YamuxHeaderFlags.Rst, rejectedDataId, timeout.Token),
                 Is.Not.Null, "Over-cap DATA|SYN must be rejected with RST.");
@@ -409,11 +408,11 @@ public class YamuxOrderingFuzzTests
             await WaitForUpsAsync(ups, cap + 1, timeout.Token);
             byte[] payload = [7, 7, 7];
             await WriteHeaderAsync(remote, DataFor(rejectedId, payload.Length), timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token),
+            Assert.That(await remote.WriteAsync(payload, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             TestChannel fresh;
             lock (ups) { fresh = ups[^1]; }
-            ReadOnlySequence<byte> received =
+            ReadOnlyMemory<byte> received =
                 await fresh.Reverse().ReadAsync(payload.Length, token: timeout.Token).OrThrow();
             Assert.That(received.ToArray(), Is.EqualTo(payload));
         }
@@ -539,7 +538,7 @@ public class YamuxOrderingFuzzTests
             int size = Math.Min(chunk, payload.Length - offset);
             byte[] slice = new byte[size];
             payload.AsSpan(offset, size).CopyTo(slice);
-            Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(slice), token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await app.WriteAsync(slice, token), Is.EqualTo(IOResult.Ok));
         }
     }
 
@@ -549,9 +548,9 @@ public class YamuxOrderingFuzzTests
         int offset = 0;
         while (offset < total)
         {
-            ReadOnlySequence<byte> chunk = await app.ReadAsync(total - offset, token: token).OrThrow();
-            chunk.CopyTo(collected.AsSpan(offset));
-            offset += (int)chunk.Length;
+            ReadOnlyMemory<byte> chunk = await app.ReadAsync(total - offset, token: token).OrThrow();
+            chunk.CopyTo(collected.AsMemory(offset));
+            offset += chunk.Length;
         }
         return collected;
     }
@@ -564,7 +563,7 @@ public class YamuxOrderingFuzzTests
             int size = Math.Min(rng.Next(1, 100), blob.Length - offset);
             byte[] chunk = new byte[size];
             blob.AsSpan(offset, size).CopyTo(chunk);
-            IOResult written = await remote.WriteAsync(new ReadOnlySequence<byte>(chunk), token);
+            IOResult written = await remote.WriteAsync(chunk, token);
             if (written != IOResult.Ok)
             {
                 break;

@@ -9,7 +9,6 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols;
 using NUnit.Framework;
 using System.Collections.Concurrent;
-using System.Buffers;
 
 namespace Libp2p.E2eTests;
 
@@ -195,7 +194,7 @@ public class MplexNegotiationTests
             streams.Enter();
             try
             {
-                await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 1 })).OrThrow();
+                await channel.WriteAsync(new byte[] { 1 }).OrThrow();
                 await streams.Release.Task;
             }
             finally { streams.Exit(); }

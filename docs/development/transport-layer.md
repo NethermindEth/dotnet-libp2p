@@ -58,7 +58,7 @@ await upChannel.WriteFromAsync(stream.ReadAsync, 1024, token);
 
 The callback fills the supplied memory and returns the received byte count, or zero for EOF.
 It must accept short destinations and stop using the memory when it completes. The writer
-delegates allocation to the shared `Nethermind.Channels` pump. It reuses a pooled buffer only
+delegates allocation to the shared `Nethermind.Libp2p.Channels` pump. It reuses a pooled buffer only
 after all readers release their references; otherwise it fills unused regions or rents
 another buffer. Pending fragmented reads retain independent ownership while they accumulate.
 
@@ -67,30 +67,30 @@ operations, and returns `IOResult.Ok` on source EOF or the first unsuccessful wr
 Source exceptions propagate. The transport still decides when to call `WriteEofAsync`,
 `CloseAsync`, or `AbortAsync`, preserving its half-close and error behavior.
 
-Use `ReadOwnedAsync` when consuming received bytes within a known scope:
+Declare each read with `using` and consume its bytes within that scope. They are always
+one contiguous region:
 
 ```csharp
-using ReadResult read = await channel.ReadOwnedAsync(length, token: token);
-ReadOnlySequence<byte> bytes = read.OrThrow();
+using ReadResult read = await channel.ReadAsync(length, token: token);
+ReadOnlyMemory<byte> bytes = read.OrThrow();
 // Consume bytes before disposing read.
 ```
 
-`ReadAllOwnedAsync` keeps each result alive until its iteration ends. Use
+`ReadAllAsync` keeps each result alive until its iteration ends. Use
 `read.WriteToAsync(destination, token)` to forward either pooled or borrowed bytes.
 The destination secures its own storage before the method returns, so the caller can
 dispose the read while the write is pending. Published bytes must remain unchanged
 while any reader retains them.
 
-Existing `ReadAsync` still returns indefinitely retainable sequences, copying pooled results
-before release. Writers implementing only the original API also receive detached copies.
-Custom readers can construct a successful read with `ReadResult.Ok(sequence)` for stable
-borrowed data or `ReadResult.FromOwnedSlice(buffer[..length])` for a pooled region.
+Writers implementing only `WriteAsync(ReadOnlyMemory<byte>)` receive detached copies of
+pooled writes. Custom readers can construct a successful read with `ReadResult.Ok(memory)`
+for stable borrowed data or `ReadResult.FromOwnedSlice(buffer[..length])` for a pooled region.
 The latter transfers that slice to the result. The reader can dispose the buffer it rented,
 and the consumer releases the slice by disposing the result.
-Ordinary sequence writes still require stable storage; their completion does not permit
-overwriting it. Single owned chunks need no payload copy; fragmented exact reads coalesce
-into pooled storage that grows with received bytes. Protocol message limits and consumers
-retaining results remain separate concerns. See the [shared ownership API](../../libp2p/Nethermind.Channels/README.md).
+Borrowed writes require stable storage; their completion does not permit overwriting it.
+A read served by one publication needs no payload copy; an exact read spanning several is
+joined into pooled storage that grows with received bytes. Protocol message limits and
+consumers retaining results remain separate concerns. See the [shared ownership API](../../libp2p/Libp2p.Channels/README.md).
 
 ## Connection protocol
 

@@ -3,7 +3,6 @@
 
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.WebRtc.Dto;
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Threading.Channels;
@@ -120,7 +119,7 @@ internal sealed class WebRtcChannel : IChannel, IAsyncDisposable
             {
                 // Core.Channel can return slices after WriteAsync completes. The parsed
                 // ByteString's immutable backing storage stays alive through those slices.
-                if (await _delivery.WriteAsync(new ReadOnlySequence<byte>(payload), _lifetime.Token) != IOResult.Ok)
+                if (await _delivery.WriteAsync(payload, _lifetime.Token) != IOResult.Ok)
                 {
                     return;
                 }
@@ -157,7 +156,7 @@ internal sealed class WebRtcChannel : IChannel, IAsyncDisposable
         }
     }
 
-    public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+    public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
     {
         try
         {
@@ -181,9 +180,9 @@ internal sealed class WebRtcChannel : IChannel, IAsyncDisposable
                 while (!bytes.IsEmpty)
                 {
                     await WaitForCapacityAsync(sendingToken);
-                    ReadOnlySequence<byte> chunk = bytes.Slice(0, Math.Min(bytes.Length, maxChunk));
-                    await SendRawAsync(WebRtcFraming.Encode(null, chunk.IsSingleSegment ? chunk.First : chunk.ToArray()), sendingToken);
-                    bytes = bytes.Slice(chunk.Length);
+                    ReadOnlyMemory<byte> chunk = bytes[..Math.Min(bytes.Length, maxChunk)];
+                    await SendRawAsync(WebRtcFraming.Encode(null, chunk), sendingToken);
+                    bytes = bytes[chunk.Length..];
                     // As in Core.Channel, a partially delivered write owes the rest of its bytes.
                     // Reporting caller cancellation now would invite a retry of the sent prefix.
                     sendingToken = _lifetime.Token;

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using Nethermind.Libp2p.Core;
@@ -138,7 +137,7 @@ public class YamuxFaultInjectionTests
                 StreamID = 2,
                 Length = payload.Length
             }, timeout.Token);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token),
+            Assert.That(await remote.WriteAsync(payload, timeout.Token),
                 Is.EqualTo(IOResult.Ok));
             await WriteHeaderAsync(remote, FuzzPingSyn(22), timeout.Token);
             YamuxHeader? ack = await WaitForPingAckAsync(outbound, 22, timeout.Token);
@@ -266,7 +265,7 @@ public class YamuxFaultInjectionTests
                 YamuxHeader syn = new() { Type = YamuxHeaderType.WindowUpdate, Flags = YamuxHeaderFlags.Syn, StreamID = 1 + 2 * i };
                 YamuxHeader.ToBytes(opens.AsSpan(i * 12, 12), ref syn);
             }
-            await remote.WriteAsync(new ReadOnlySequence<byte>(opens), timeout.Token).OrThrow();
+            await remote.WriteAsync(opens, timeout.Token).OrThrow();
             for (int i = 0; i < 400; i++)
             {
                 lock (outbound)
@@ -326,7 +325,7 @@ public class YamuxFaultInjectionTests
                 YamuxHeader syn = new() { Type = YamuxHeaderType.WindowUpdate, Flags = YamuxHeaderFlags.Syn, StreamID = 1 + 2 * i };
                 YamuxHeader.ToBytes(opens.AsSpan(i * 12, 12), ref syn);
             }
-            await remote.WriteAsync(new ReadOnlySequence<byte>(opens), timeout.Token).OrThrow();
+            await remote.WriteAsync(opens, timeout.Token).OrThrow();
             await WriteHeaderAsync(remote, new YamuxHeader
             {
                 Type = YamuxHeaderType.Data,
@@ -335,7 +334,7 @@ public class YamuxFaultInjectionTests
                 Length = 3
             }, timeout.Token);
             if (payloadBytes > 0)
-                await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0xAB }), timeout.Token).OrThrow();
+                await remote.WriteAsync(new byte[] { 0xAB }, timeout.Token).OrThrow();
             Assert.That(await WaitForFlagAsync(outbound, YamuxHeaderFlags.Rst, 1025, timeout.Token), Is.Not.Null);
 
             // The reset write's timer is already disposed; the next timer bounds
@@ -443,7 +442,7 @@ public class YamuxFaultInjectionTests
         byte[] frame = new byte[12];
         YamuxHeader copy = header;
         YamuxHeader.ToBytes(frame, ref copy);
-        Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(frame), token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await remote.WriteAsync(frame, token), Is.EqualTo(IOResult.Ok));
     }
 
     internal static async Task DrainAsync(IChannel remote, List<FuzzObservation> outbound, CancellationToken token)
@@ -452,7 +451,7 @@ public class YamuxFaultInjectionTests
         {
             while (!token.IsCancellationRequested)
             {
-                ReadResult headerRead = await remote.ReadAsync(12, token: token);
+                using ReadResult headerRead = await remote.ReadAsync(12, token: token);
                 if (headerRead.Result != IOResult.Ok)
                 {
                     break;
@@ -461,7 +460,7 @@ public class YamuxFaultInjectionTests
                 byte[] payload = [];
                 if (header.Type == YamuxHeaderType.Data && header.Length > 0 && header.Length <= 64 * 1024 * 1024)
                 {
-                    ReadResult payloadRead = await remote.ReadAsync(header.Length, token: token);
+                    using ReadResult payloadRead = await remote.ReadAsync(header.Length, token: token);
                     if (payloadRead.Result == IOResult.Ok)
                     {
                         payload = payloadRead.Data.ToArray();
@@ -600,7 +599,7 @@ public class YamuxFaultInjectionTests
             return await _inner.ReadAsync(length, blockingMode, token);
         }
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             if (failWritesWith?.Invoke(Interlocked.Increment(ref _writes)) is { } writeFailure)
             {
@@ -636,7 +635,7 @@ public class YamuxFaultInjectionTests
             return await Inner.ReadAsync(length, blockingMode, token);
         }
 
-        public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             if (failWritesWith?.Invoke(Interlocked.Increment(ref _writes)) is { } writeFailure)
             {
@@ -665,7 +664,7 @@ public class YamuxFaultInjectionTests
 
         public IChannel Reverse() => Inner.Reverse();
 
-        public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             if (Interlocked.Increment(ref _writes) != blockedWriteIndex)
             {

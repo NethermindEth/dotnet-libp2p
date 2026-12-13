@@ -62,7 +62,7 @@ public class ReceiveBufferTests
         {
             ReceiveTestChannel channel = new();
             byte[] expected = ReceiveTestChannel.Payload(513);
-            ReadOnlySequence<byte> received;
+            ReadResult received;
             await using (QuicPump pump = await QuicPump.StartAsync(local, remote, locallyOpened, new QuicProtocol(), channel, token))
             {
                 received = await channel.ReadFragmentsAsync(data => pump.SendAsync(data, token), expected,
@@ -72,7 +72,8 @@ public class ReceiveBufferTests
                 await pump.Completion.WaitAsync(token);
             }
             channel.AssertCompactAndStable(expected);
-            Assert.That(received.ToArray(), Is.EqualTo(expected));
+            Assert.That(received.Data.ToArray(), Is.EqualTo(expected));
+            received.Dispose();
         });
     }
 
@@ -126,9 +127,12 @@ public class ReceiveBufferTests
             await using (QuicPump first = await QuicPump.StartAsync(local, remote, false, protocol, firstChannel, token))
             await using (QuicPump second = await QuicPump.StartAsync(local, remote, true, protocol, secondChannel, token))
             {
-                await Task.WhenAll(
+                foreach (ReadResult read in await Task.WhenAll(
                     firstChannel.ReadFragmentsAsync(data => first.SendAsync(data, token), firstExpected, lengths, token),
-                    secondChannel.ReadFragmentsAsync(data => second.SendAsync(data, token), secondExpected, lengths, token));
+                    secondChannel.ReadFragmentsAsync(data => second.SendAsync(data, token), secondExpected, lengths, token)))
+                {
+                    read.Dispose();
+                }
                 first.Remote.CompleteWrites();
                 second.Remote.CompleteWrites();
                 await firstChannel.Upper.WriteEofAsync(token);

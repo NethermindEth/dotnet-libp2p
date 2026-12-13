@@ -3,7 +3,7 @@
 
 using System.Threading.Tasks.Sources;
 
-namespace Nethermind.Channels;
+namespace Nethermind.Libp2p.Channels;
 
 // A binary semaphore whose pending waits reuse their completion state. Cancellation
 // registrations belong to the wait, so callers do not need linked token sources.

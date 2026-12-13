@@ -309,21 +309,29 @@ namespace Nethermind.Libp2p.Protocols.WebRtc.Dto {
     [global::System.CodeDom.Compiler.GeneratedCode("protoc", null)]
     public static partial class Types {
       public enum Flag {
-        /// <summary>
-        /// The sender will send no further data on this stream.
-        /// </summary>
+        /**
+         * <summary>
+         *  The sender will send no further data on this stream.
+         * </summary>
+         */
         [pbr::OriginalName("FIN")] Fin = 0,
-        /// <summary>
-        /// The sender will no longer read from this stream.
-        /// </summary>
+        /**
+         * <summary>
+         *  The sender will no longer read from this stream.
+         * </summary>
+         */
         [pbr::OriginalName("STOP_SENDING")] StopSending = 1,
-        /// <summary>
-        /// The sender abruptly terminates the sending part of the stream.
-        /// </summary>
+        /**
+         * <summary>
+         *  The sender abruptly terminates the sending part of the stream.
+         * </summary>
+         */
         [pbr::OriginalName("RESET_STREAM")] ResetStream = 2,
-        /// <summary>
-        /// Acknowledges a FIN; the peer may now consider its write half closed.
-        /// </summary>
+        /**
+         * <summary>
+         *  Acknowledges a FIN; the peer may now consider its write half closed.
+         * </summary>
+         */
         [pbr::OriginalName("FIN_ACK")] FinAck = 3,
       }
 

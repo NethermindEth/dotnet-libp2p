@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using Google.Protobuf;
 using Multiformats.Address;
 using Multiformats.Hash;
@@ -313,7 +312,7 @@ public class PlainTextProtocolTests
             await ReadLengthPrefixedAsync(remoteEnd);
             foreach (byte[] piece in sent)
             {
-                await remoteEnd.WriteAsync(new ReadOnlySequence<byte>(piece));
+                await remoteEnd.WriteAsync(piece);
             }
         });
         Task handshake = StartHandshake(new PlainTextProtocol(clock), channel, state, isListener);
@@ -435,7 +434,7 @@ public class PlainTextProtocolTests
         Task remote = Task.Run(async () =>
         {
             await ReadLengthPrefixedAsync(remoteEnd);
-            await remoteEnd.WriteAsync(new ReadOnlySequence<byte>(reply));
+            await remoteEnd.WriteAsync(reply);
             if (closeAfterReply)
             {
                 await remoteEnd.CloseAsync();

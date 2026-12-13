@@ -4,7 +4,6 @@
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
-using System.Buffers;
 using System.Text;
 
 namespace Nethermind.Libp2p.Protocols;
@@ -279,7 +278,7 @@ public class MultistreamProtocol(ILoggerFactory? loggerFactory = null, TimeProvi
     }
 
     /// <summary>Encodes one or two multistream messages, each a varint length, the UTF-8 text and a newline, into one buffer.</summary>
-    private static ReadOnlySequence<byte> EncodeLines(string first, string? second)
+    private static byte[] EncodeLines(string first, string? second)
     {
         int firstLength = Encoding.UTF8.GetByteCount(first) + 1;
         int secondLength = second is null ? 0 : Encoding.UTF8.GetByteCount(second) + 1;
@@ -288,7 +287,7 @@ public class MultistreamProtocol(ILoggerFactory? loggerFactory = null, TimeProvi
         int offset = 0;
         EncodeLine(buffer, ref offset, first, firstLength);
         if (second is not null) EncodeLine(buffer, ref offset, second, secondLength);
-        return new ReadOnlySequence<byte>(buffer);
+        return buffer;
     }
 
     private static void EncodeLine(Span<byte> buffer, ref int offset, string line, int length)

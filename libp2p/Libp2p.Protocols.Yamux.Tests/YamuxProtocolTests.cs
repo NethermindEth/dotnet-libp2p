@@ -1,14 +1,13 @@
 // SPDX-FileCopyrightText: 2024 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols.Yamux;
 using NSubstitute;
-using PooledBuffer = Nethermind.Channels.PooledBuffer;
+using PooledBuffer = Nethermind.Libp2p.Channels.PooledBuffer;
 
 namespace Nethermind.Libp2p.Protocols.Noise.Tests;
 
@@ -55,7 +54,7 @@ public class YamuxProtocolTests
                 byte[] frame = new byte[12];
                 YamuxHeader ping = new() { Type = YamuxHeaderType.Ping, Flags = YamuxHeaderFlags.Syn, Length = i };
                 YamuxHeader.ToBytes(frame, ref ping);
-                await remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token).OrThrow();
+                await remote.WriteAsync(frame, timeout.Token).OrThrow();
                 YamuxHeader pong = YamuxHeader.FromBytes((await remote.ReadAsync(12, token: timeout.Token).OrThrow()).ToArray());
                 Assert.Multiple(() =>
                 {
@@ -87,7 +86,7 @@ public class YamuxProtocolTests
     [TestCase(4095, false)]
     [TestCase(4096, true)]
     [TestCase(4097, true)]
-    public async Task DataFrameIsWrittenAsOneSingleSegmentBuffer(int payloadLength, bool expectOwned)
+    public async Task DataFrameIsWrittenAsOneBuffer(int payloadLength, bool expectOwned)
     {
         IConnectionContext context = Substitute.For<IConnectionContext>();
         INewSessionContext session = Substitute.For<INewSessionContext>();
@@ -109,20 +108,19 @@ public class YamuxProtocolTests
 
             byte[] payload = new byte[payloadLength];
             new Random(5).NextBytes(payload);
-            ValueTask<IOResult> send = appChannel.Reverse().WriteAsync(new ReadOnlySequence<byte>(payload), timeout.Token);
-            using ReadResult read = await remote.ReadOwnedAsync(0, ReadBlockingMode.WaitAny, timeout.Token);
-            ReadOnlySequence<byte> frame = read.OrThrow();
+            ValueTask<IOResult> send = appChannel.Reverse().WriteAsync(payload, timeout.Token);
+            using ReadResult read = await remote.ReadAsync(0, ReadBlockingMode.WaitAny, timeout.Token);
+            ReadOnlyMemory<byte> frame = read.OrThrow();
             Assert.That(await send, Is.EqualTo(IOResult.Ok));
 
             Assert.That(frame.Length, Is.EqualTo(12 + payload.Length), "A single write must carry the entire DATA frame.");
-            YamuxHeader data = YamuxHeader.FromBytes(frame);
+            YamuxHeader data = YamuxHeader.FromBytes(frame.Span);
             Assert.Multiple(() =>
             {
                 Assert.That(data.Type, Is.EqualTo(YamuxHeaderType.Data));
                 Assert.That(data.StreamID, Is.EqualTo(syn.StreamID));
                 Assert.That(data.Length, Is.EqualTo(payload.Length));
                 Assert.That(frame.Slice(12).ToArray(), Is.EqualTo(payload));
-                Assert.That(frame.IsSingleSegment, Is.True, "A DATA frame must reach the transport as one contiguous buffer.");
                 Assert.That(read.IsOwned, Is.EqualTo(expectOwned));
             });
         }
@@ -159,7 +157,7 @@ public class YamuxProtocolTests
             }
             return Inner.ReadAsync(length, blockingMode, token);
         }
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default) => Inner.WriteAsync(bytes, token);
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => Inner.WriteAsync(bytes, token);
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => Inner.WriteEofAsync(token);
         public ValueTask CloseAsync() => Inner.CloseAsync();
         public ValueTask AbortAsync() => Inner.AbortAsync();
@@ -229,7 +227,7 @@ public class YamuxProtocolTests
             byte[] frame = new byte[12];
             YamuxHeader ack = new() { Type = YamuxHeaderType.WindowUpdate, Flags = YamuxHeaderFlags.Ack, StreamID = syn.StreamID };
             YamuxHeader.ToBytes(frame, ref ack);
-            await remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token).OrThrow();
+            await remote.WriteAsync(frame, timeout.Token).OrThrow();
 
             byte[] reply = [1, 2, 3, 4, 5, 6, 7, 8];
             YamuxHeader data = new() { Type = YamuxHeaderType.Data, StreamID = syn.StreamID, Length = reply.Length };
@@ -241,11 +239,11 @@ public class YamuxProtocolTests
                 sent = packet.Memory[12..];
                 await remote.WriteAsync(packet, packet.Length, token: timeout.Token).OrThrow();
             }
-            using (ReadResult received = await appChannel.Reverse().ReadOwnedAsync(reply.Length, token: timeout.Token))
+            using (ReadResult received = await appChannel.Reverse().ReadAsync(reply.Length, token: timeout.Token))
             {
                 Assert.That(received.OrThrow().ToArray(), Is.EqualTo(reply));
                 Assert.That(received.IsOwned, Is.True);
-                Assert.That(received.Data.First.Equals(sent), Is.True, "The application must receive the original pooled slice.");
+                Assert.That(received.Data.Equals(sent), Is.True, "The application must receive the original pooled slice.");
             }
 
             await appChannel.CloseAsync();
@@ -255,7 +253,7 @@ public class YamuxProtocolTests
 
             YamuxHeader lateUpdate = new() { Type = YamuxHeaderType.WindowUpdate, StreamID = syn.StreamID };
             YamuxHeader.ToBytes(frame.AsSpan(0, 12), ref lateUpdate);
-            await remote.WriteAsync(new ReadOnlySequence<byte>(frame, 0, 12), timeout.Token).OrThrow();
+            await remote.WriteAsync(frame.AsMemory(0, 12), timeout.Token).OrThrow();
             await logger.Ignored.Task.WaitAsync(timeout.Token);
         }
         finally
@@ -296,7 +294,7 @@ public class YamuxProtocolTests
         {
             await upgraded.Task.WaitAsync(timeout.Token);
             Task<IOResult> pendingWrite = appChannel.Reverse().WriteAsync(
-                new ReadOnlySequence<byte>(new byte[] { 1 }), timeout.Token).AsTask();
+                new byte[] { 1 }, timeout.Token).AsTask();
             await appChannel.CloseAsync();
             Assert.That(await pendingWrite.WaitAsync(timeout.Token), Is.EqualTo(IOResult.Aborted));
 
@@ -352,7 +350,7 @@ public class YamuxProtocolTests
             YamuxHeader data = new() { Type = YamuxHeaderType.Data, Length = 1, StreamID = syn.StreamID };
             YamuxHeader.ToBytes(frame.AsSpan(0, 12), ref data);
             frame[12] = 42;
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(frame, timeout.Token), Is.EqualTo(IOResult.Ok));
             await appChannel.WriteStarted.Task.WaitAsync(timeout.Token);
 
             await appChannel.CloseAsync();
@@ -404,7 +402,7 @@ public class YamuxProtocolTests
             if (includesData)
                 frame[12] = 42;
 
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(frame, timeout.Token), Is.EqualTo(IOResult.Ok));
             Assert.That((await read.WaitAsync(timeout.Token)).Result, Is.EqualTo(IOResult.Aborted));
         }
         finally
@@ -441,13 +439,13 @@ public class YamuxProtocolTests
             byte[] header = new byte[12];
             YamuxHeader reset = new() { Type = YamuxHeaderType.Data, Flags = YamuxHeaderFlags.Rst, Length = 1, StreamID = syn.StreamID };
             YamuxHeader.ToBytes(header, ref reset);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(header), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(header, timeout.Token), Is.EqualTo(IOResult.Ok));
             Assert.That((await read.WaitAsync(timeout.Token)).Result, Is.EqualTo(IOResult.Aborted));
 
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 42 }), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(new byte[] { 42 }, timeout.Token), Is.EqualTo(IOResult.Ok));
             YamuxHeader ping = new() { Type = YamuxHeaderType.Ping, Flags = YamuxHeaderFlags.Syn, Length = 7 };
             YamuxHeader.ToBytes(header, ref ping);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(header), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(header, timeout.Token), Is.EqualTo(IOResult.Ok));
             // A received RST is never answered with an RST, so the ping ack is the next frame.
             YamuxHeader ack = YamuxHeader.FromBytes((await remote.ReadAsync(12, token: timeout.Token).OrThrow()).ToArray());
             Assert.That(ack.Type, Is.EqualTo(YamuxHeaderType.Ping));
@@ -501,7 +499,7 @@ public class YamuxProtocolTests
                 StreamID = knownStream ? syn.StreamID : syn.StreamID + 2
             };
             YamuxHeader.ToBytes(frame, ref malformed);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(frame, timeout.Token), Is.EqualTo(IOResult.Ok));
             YamuxHeader goAway = YamuxHeader.FromBytes((await remote.ReadAsync(12, token: timeout.Token).OrThrow()).ToArray());
             Assert.That(goAway.Type, Is.EqualTo(YamuxHeaderType.GoAway));
             Assert.That(goAway.StreamID, Is.Zero);
@@ -551,7 +549,7 @@ public class YamuxProtocolTests
                 Length = length
             };
             YamuxHeader.ToBytes(frame, ref invalid);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(frame, timeout.Token), Is.EqualTo(IOResult.Ok));
             YamuxHeader goAway = YamuxHeader.FromBytes((await remote.ReadAsync(12, token: timeout.Token).OrThrow()).ToArray());
             Assert.That(goAway.Type, Is.EqualTo(YamuxHeaderType.GoAway));
             Assert.That(goAway.Length, Is.EqualTo((int)SessionTerminationCode.ProtocolError));
@@ -583,7 +581,7 @@ public class YamuxProtocolTests
             byte[] frame = new byte[12];
             YamuxHeader invalid = new() { Version = 1, Type = YamuxHeaderType.Ping, Flags = YamuxHeaderFlags.Syn };
             YamuxHeader.ToBytes(frame, ref invalid);
-            await transport.Reverse().WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token).OrThrow();
+            await transport.Reverse().WriteAsync(frame, timeout.Token).OrThrow();
             await transport.WriteBlocked.Task.WaitAsync(timeout.Token);
 
             var timer = await clock.NextTimerAsync(timeout.Token);
@@ -634,7 +632,7 @@ public class YamuxProtocolTests
             byte[] frame = new byte[12];
             YamuxHeader reset = new() { Type = YamuxHeaderType.WindowUpdate, Flags = YamuxHeaderFlags.Rst, StreamID = syn.StreamID };
             YamuxHeader.ToBytes(frame, ref reset);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(frame), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(frame, timeout.Token), Is.EqualTo(IOResult.Ok));
             Assert.That((await application.ReadAsync(1, token: timeout.Token)).Result, Is.EqualTo(IOResult.Aborted));
         }
         finally
@@ -671,7 +669,7 @@ public class YamuxProtocolTests
         try
         {
             IChannel remote = transport.Reverse();
-            Task<IOResult> upload = appChannel.Reverse().WriteAsync(new ReadOnlySequence<byte>(new byte[512 * 1024]), timeout.Token).AsTask();
+            Task<IOResult> upload = appChannel.Reverse().WriteAsync(new byte[512 * 1024], timeout.Token).AsTask();
 
             int received = 0;
             int streamId = 0;
@@ -692,7 +690,7 @@ public class YamuxProtocolTests
             byte[] reset = new byte[12];
             YamuxHeader resetHeader = new() { Type = YamuxHeaderType.WindowUpdate, Flags = YamuxHeaderFlags.Rst, StreamID = streamId };
             YamuxHeader.ToBytes(reset, ref resetHeader);
-            await remote.WriteAsync(new ReadOnlySequence<byte>(reset), timeout.Token);
+            await remote.WriteAsync(reset, timeout.Token);
             await logger.Closed.Task.WaitAsync(timeout.Token);
         }
         finally
@@ -782,7 +780,7 @@ public class YamuxProtocolTests
         {
             IChannel app = appChannel.Reverse();
             if (sendData)
-                Assert.That(await app.WriteAsync(new ReadOnlySequence<byte>(new byte[1]), timeout.Token), Is.EqualTo(IOResult.Ok));
+                Assert.That(await app.WriteAsync(new byte[1], timeout.Token), Is.EqualTo(IOResult.Ok));
             if (blockedWrite == 2 && !sendData)
                 await app.CloseAsync();
             await transport.WriteBlocked.Task.WaitAsync(timeout.Token);
@@ -839,7 +837,7 @@ public class YamuxProtocolTests
         {
             IChannel remote = transport.Reverse();
             IChannel app = appChannel.Reverse();
-            Task<IOResult> upload = app.WriteAsync(new ReadOnlySequence<byte>(new byte[512 * 1024]), timeout.Token).AsTask();
+            Task<IOResult> upload = app.WriteAsync(new byte[512 * 1024], timeout.Token).AsTask();
 
             int received = 0;
             while (received < YamuxProtocol.ProtocolInitialWindowSize)
@@ -872,7 +870,7 @@ public class YamuxProtocolTests
                 byte[] grant = new byte[12];
                 YamuxHeader grantHeader = new() { Type = YamuxHeaderType.WindowUpdate, Length = 1, StreamID = 1 };
                 YamuxHeader.ToBytes(grant, ref grantHeader);
-                Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(grant), timeout.Token), Is.EqualTo(IOResult.Ok));
+                Assert.That(await remote.WriteAsync(grant, timeout.Token), Is.EqualTo(IOResult.Ok));
                 YamuxHeader data = YamuxHeader.FromBytes((await remote.ReadAsync(12, token: timeout.Token).OrThrow()).ToArray());
                 Assert.That(data.Type, Is.EqualTo(YamuxHeaderType.Data));
                 Assert.That(data.Length, Is.EqualTo(1));
@@ -916,7 +914,7 @@ public class YamuxProtocolTests
             byte[] update = new byte[12];
             YamuxHeader updateHeader = new() { Type = YamuxHeaderType.WindowUpdate, Length = 1, StreamID = 1 };
             YamuxHeader.ToBytes(update, ref updateHeader);
-            Assert.That(await remote.WriteAsync(new ReadOnlySequence<byte>(update), timeout.Token), Is.EqualTo(IOResult.Ok));
+            Assert.That(await remote.WriteAsync(update, timeout.Token), Is.EqualTo(IOResult.Ok));
             await logger.Ignored.Task.WaitAsync(timeout.Token);
         }
         finally
@@ -968,15 +966,14 @@ public class YamuxProtocolTests
 
             byte[] response = new byte[1024 * 1024];
             new Random(12345).NextBytes(response);
-            await listenerApp.WriteAsync(new ReadOnlySequence<byte>(response), timeout.Token);
+            await listenerApp.WriteAsync(response, timeout.Token);
             await listenerApp.WriteEofAsync(timeout.Token);
             await listenerApp.CloseAsync();
 
             using MemoryStream received = new();
-            await foreach (ReadOnlySequence<byte> chunk in dialerApp.ReadAllAsync(timeout.Token))
+            await foreach (ReadResult chunk in dialerApp.ReadAllAsync(timeout.Token))
             {
-                foreach (ReadOnlyMemory<byte> segment in chunk)
-                    received.Write(segment.Span);
+                received.Write(chunk.Span);
             }
 
             Assert.That(received.ToArray(), Is.EqualTo(response));
@@ -1033,8 +1030,8 @@ public class YamuxProtocolTests
             new Random(12345).NextBytes(request);
             IChannel sender = enlargeDialer ? listenerAppChannel.Reverse() : dialerAppChannel.Reverse();
             IChannel receiver = enlargeDialer ? dialerAppChannel.Reverse() : listenerAppChannel.Reverse();
-            Task<IOResult> send = sender.WriteAsync(new ReadOnlySequence<byte>(request), timeout.Token).AsTask();
-            ReadOnlySequence<byte> received = await receiver.ReadAsync(request.Length, token: timeout.Token).OrThrow();
+            Task<IOResult> send = sender.WriteAsync(request, timeout.Token).AsTask();
+            ReadOnlyMemory<byte> received = await receiver.ReadAsync(request.Length, token: timeout.Token).OrThrow();
             Assert.That(received.ToArray(), Is.EqualTo(request));
             Assert.That(await send.WaitAsync(timeout.Token), Is.EqualTo(IOResult.Ok));
         }
@@ -1157,7 +1154,7 @@ public class YamuxProtocolTests
         public ValueTask AbortAsync() => _inner.AbortAsync();
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll,
             CancellationToken token = default) => _inner.ReadAsync(length, blockingMode, token);
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             ValueTask<IOResult> write = _inner.WriteAsync(bytes, token);
             WriteStarted.TrySetResult();
@@ -1186,7 +1183,7 @@ public class YamuxProtocolTests
         public ValueTask CloseAsync() => _inner.CloseAsync();
         public ValueTask AbortAsync() => _inner.AbortAsync();
 
-        public async ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public async ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
         {
             if (Interlocked.Increment(ref _writeCount) != blockedWrite)
                 return IOResult.Ok;

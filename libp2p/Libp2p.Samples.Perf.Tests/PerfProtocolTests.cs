@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Buffers.Binary;
 using DataTransferBenchmark;
 using Nethermind.Libp2p.Core;
@@ -23,13 +22,13 @@ public class PerfProtocolTests
 
         Task dial = new PerfProtocol().DialAsync(channel, null!);
 
-        ReadOnlySequence<byte> header = await remote.ReadAsync(8).OrThrow();
+        ReadOnlyMemory<byte> header = await remote.ReadAsync(8).OrThrow();
         Assert.That(BinaryPrimitives.ReadUInt64BigEndian(header.ToArray()), Is.EqualTo(2UL));
-        ReadOnlySequence<byte> upload = await remote.ReadAsync(3).OrThrow();
+        ReadOnlyMemory<byte> upload = await remote.ReadAsync(3).OrThrow();
         Assert.That(upload.ToArray(), Is.EqualTo(new byte[] { 0xAB, 0xAB, 0xAB }));
         Assert.That((await remote.ReadAsync(0, ReadBlockingMode.WaitAny)).Result, Is.EqualTo(IOResult.Ended));
 
-        await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[2]));
+        await remote.WriteAsync(new byte[2]);
         await remote.WriteEofAsync();
         await dial;
     }
@@ -43,11 +42,11 @@ public class PerfProtocolTests
 
         byte[] header = new byte[8];
         BinaryPrimitives.WriteUInt64BigEndian(header, 5);
-        await remote.WriteAsync(new ReadOnlySequence<byte>(header));
-        await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[7]));
+        await remote.WriteAsync(header);
+        await remote.WriteAsync(new byte[7]);
         await remote.WriteEofAsync();
 
-        ReadOnlySequence<byte> response = await remote.ReadAsync(5).OrThrow();
+        ReadOnlyMemory<byte> response = await remote.ReadAsync(5).OrThrow();
         Assert.That(response.ToArray(), Is.EqualTo(new byte[] { 0xAB, 0xAB, 0xAB, 0xAB, 0xAB }));
         Assert.That((await remote.ReadAsync(0, ReadBlockingMode.WaitAny)).Result, Is.EqualTo(IOResult.Ended));
         await listen;
@@ -64,7 +63,7 @@ public class PerfProtocolTests
 
         await remote.ReadAsync(8).OrThrow();
         Assert.That((await remote.ReadAsync(0, ReadBlockingMode.WaitAny)).Result, Is.EqualTo(IOResult.Ended));
-        await remote.WriteAsync(new ReadOnlySequence<byte>(new byte[2]));
+        await remote.WriteAsync(new byte[2]);
         await remote.WriteEofAsync();
 
         Assert.ThrowsAsync<InvalidDataException>(async () => await dial);

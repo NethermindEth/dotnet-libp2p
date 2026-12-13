@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Buffers;
 using System.Runtime.CompilerServices;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
@@ -103,12 +102,12 @@ public class RequestResponseProtocolTests
         Channel dialChannel = new();
         Task<StringValue> dial = protocol.DialAsync(dialChannel, context, request);
         byte[] dialed = (await dialChannel.Reverse.ReadAsync(requestFrame.Length, ReadBlockingMode.WaitAll, timeout.Token).OrThrow()).ToArray();
-        Assert.That(await dialChannel.Reverse.WriteAsync(new ReadOnlySequence<byte>(replyFrame), timeout.Token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await dialChannel.Reverse.WriteAsync(replyFrame, timeout.Token), Is.EqualTo(IOResult.Ok));
         StringValue dialResponse = await dial.WaitAsync(TimeSpan.FromSeconds(2));
 
         Channel listenChannel = new();
         Task listen = protocol.ListenAsync(listenChannel.Reverse, context);
-        Assert.That(await listenChannel.WriteAsync(new ReadOnlySequence<byte>(requestFrame), timeout.Token), Is.EqualTo(IOResult.Ok));
+        Assert.That(await listenChannel.WriteAsync(requestFrame, timeout.Token), Is.EqualTo(IOResult.Ok));
         byte[] replied = (await listenChannel.ReadAsync(replyFrame.Length, ReadBlockingMode.WaitAll, timeout.Token).OrThrow()).ToArray();
         await listen.WaitAsync(TimeSpan.FromSeconds(2));
 
@@ -149,17 +148,17 @@ public class RequestResponseProtocolTests
 
         await ((IWriter)channel).WriteSizeAndDataAsync(new StringValue { Value = "hello" }.ToByteArray()).OrThrow();
         await requestParsed.Task.WaitAsync(timeout.Token);
-        Task<IOResult> trailingWrite = channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 0xA5 })).AsTask();
+        Task<IOResult> trailingWrite = channel.WriteAsync(new byte[] { 0xA5 }).AsTask();
         sendReply.TrySetResult();
 
         using MemoryStream received = new();
         while (true)
         {
-            ReadResult result = await channel.ReadAsync(1, token: timeout.Token);
+            using ReadResult result = await channel.ReadAsync(1, token: timeout.Token);
             if (result.Result == IOResult.Ended)
                 break;
             Assert.That(result.Result, Is.EqualTo(IOResult.Ok));
-            received.Write(result.Data.FirstSpan);
+            received.Write(result.Span);
         }
 
         byte[] response = new StringValue { Value = "hello!" }.ToByteArray();
@@ -254,7 +253,7 @@ public class RequestResponseProtocolTests
         Task listener = protocol.ListenAsync(channel.Reverse, Substitute.For<ISessionContext>());
         using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(2));
 
-        Assert.That(await channel.WriteAsync(new ReadOnlySequence<byte>(new byte[] { 5, 0x0A, 0x01 }), timeout.Token),
+        Assert.That(await channel.WriteAsync(new byte[] { 5, 0x0A, 0x01 }, timeout.Token),
             Is.EqualTo(IOResult.Ok));
         Assert.That(await channel.WriteEofAsync(timeout.Token), Is.EqualTo(IOResult.Ok));
 
@@ -371,7 +370,7 @@ public class RequestResponseProtocolTests
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll,
             CancellationToken token = default) => inner.ReadAsync(length, blockingMode, token);
 
-        public ValueTask<IOResult> WriteAsync(ReadOnlySequence<byte> bytes, CancellationToken token = default)
+        public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default)
             => inner.WriteAsync(bytes, token);
 
         public ValueTask<IOResult> WriteEofAsync(CancellationToken token = default) => ValueTask.FromResult(eofResult);
@@ -401,7 +400,7 @@ public class RequestResponseProtocolTests
         var channel = new Channel();
         var context = Substitute.For<ISessionContext>();
         Task listen = protocol.ListenAsync(channel.Reverse, context);
-        Task write = channel.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(frame)).AsTask();
+        Task write = channel.WriteAsync(frame).AsTask();
 
         Assert.ThrowsAsync(expectedExceptionType, async () =>
             await listen.WaitAsync(TimeSpan.FromSeconds(2)));
@@ -428,7 +427,7 @@ public class RequestResponseProtocolTests
     private static async Task WriteResponseFrameAsync(IChannel channel, byte[] frame)
     {
         await channel.ReadPrefixedProtobufAsync(StringValue.Parser);
-        await channel.WriteAsync(new System.Buffers.ReadOnlySequence<byte>(frame)).OrThrow();
+        await channel.WriteAsync(frame).OrThrow();
     }
 
     private static byte[] EncodeVarint(ulong value)
