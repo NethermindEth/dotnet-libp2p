@@ -13,7 +13,6 @@ using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Identify.Dto;
 using NSubstitute;
 using NUnit.Framework;
-using System.Buffers;
 using System.Collections.ObjectModel;
 
 namespace Libp2p.E2eTests;
@@ -26,6 +25,9 @@ namespace Libp2p.E2eTests;
 public class MLDsaIdentifyTests
 {
     private const int MaxMessageLength = 8 * 1024;
+    private const int MaxSentMessages = 9;
+    private const int ProtocolIdLength = 98;
+    private const int Ed25519 = 0;
     private const int MLDsa44 = 1;
     private const int MLDsa65 = 2;
     private const int MLDsa87 = 3;
@@ -103,6 +105,61 @@ public class MLDsaIdentifyTests
         Assert.That(SigningHelper.VerifyPeerRecord(sent[1].SignedPeerRecord, sender.PublicKey, out _), Is.True);
     }
 
+    [TestCase(Ed25519, 1)]
+    [TestCase(MLDsa44, 2)]
+    [TestCase(MLDsa65, 3)]
+    [TestCase(MLDsa87, 3)]
+    public async Task ProtocolIdsThatDoNotFitGoInFurtherMessages_AndTheAddressStays(int parameterSet, int expectedMessages)
+    {
+        Identity sender = parameterSet == Ed25519 ? new Identity() : MLDsaIdentity(parameterSet);
+        string[] protocols = ProtocolIds(64);
+
+        List<Identify> sent = await SendAsync(sender, Ip6Addresses(1), protocols);
+
+        Assert.That(sent, Has.Count.EqualTo(expectedMessages));
+        Assert.That(sent.Select(m => m.CalculateSize()), Is.All.LessThanOrEqualTo(MaxMessageLength));
+        Assert.That(sent[0].ListenAddrs, Has.Count.EqualTo(1));
+        Assert.That(sent.SelectMany(m => m.Protocols), Is.EqualTo(protocols));
+        Assert.That(SigningHelper.VerifyPeerRecord(sent[^1].SignedPeerRecord, sender.PublicKey, out _), Is.True);
+    }
+
+    [TestCase(MLDsa65)]
+    [TestCase(MLDsa87)]
+    public async Task ProtocolIdsBeyondWhatAReaderAcceptsAreLeftOut(int parameterSet)
+    {
+        Identity sender = MLDsaIdentity(parameterSet);
+        string[] protocols = ProtocolIds(1000);
+
+        List<Identify> sent = await SendAsync(sender, Ip6Addresses(1), protocols);
+
+        string[] sentProtocols = [.. sent.SelectMany(m => m.Protocols)];
+        Assert.That(sent, Has.Count.EqualTo(MaxSentMessages));
+        Assert.That(sent.Select(m => m.CalculateSize()), Is.All.LessThanOrEqualTo(MaxMessageLength));
+        Assert.That(sentProtocols, Has.Length.GreaterThan(64).And.Length.LessThan(protocols.Length));
+        Assert.That(sentProtocols, Is.EqualTo(protocols[..sentProtocols.Length]));
+        Assert.That(SigningHelper.VerifyPeerRecord(sent[^1].SignedPeerRecord, sender.PublicKey, out _), Is.True);
+    }
+
+    [TestCase(MLDsa65, 64)]
+    [TestCase(MLDsa87, 64)]
+    [TestCase(MLDsa87, 1000)]
+    public async Task ReceiverReadsALargeProtocolTable(int parameterSet, int protocolCount)
+    {
+        Identity sender = MLDsaIdentity(parameterSet);
+        string[] protocols = ProtocolIds(protocolCount);
+        Channel channel = new();
+        IdentifyProtocolSettings strict = new() { PeerRecordsVerificationPolicy = PeerRecordsVerificationPolicy.RequireCorrect };
+        Task<IdentifyResult> receive = new IdentifyProtocol(new ProtocolStackSettings { Protocols = [] }, strict).DialAsync(channel.Reverse, ReceiverContext(sender));
+
+        await new IdentifyProtocol(StackWith(protocols)).ListenAsync(channel, SenderContext(sender, Ip6Addresses(1)));
+        await channel.WriteEofAsync();
+        IdentifyResult result = await receive.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(result.SignedPeerRecord, Is.Not.Null);
+        Assert.That(result.Protocols, Has.Count.GreaterThanOrEqualTo(64));
+        Assert.That(result.Protocols, Is.EqualTo(protocols[..result.Protocols.Count]));
+    }
+
     [TestCase(false, MLDsa44)]
     [TestCase(false, MLDsa65)]
     [TestCase(false, MLDsa87)]
@@ -177,11 +234,11 @@ public class MLDsaIdentifyTests
         }
     }
 
-    private static async Task<List<Identify>> SendAsync(Identity sender, Multiaddress[] listenAddresses)
+    private static async Task<List<Identify>> SendAsync(Identity sender, Multiaddress[] listenAddresses, string[]? protocols = null)
     {
         Channel channel = new();
         Task<byte[]> reading = ReadToEndAsync(channel.Reverse);
-        await new IdentifyProtocol(new ProtocolStackSettings { Protocols = [] }).ListenAsync(channel, SenderContext(sender, listenAddresses));
+        await new IdentifyProtocol(StackWith(protocols ?? [])).ListenAsync(channel, SenderContext(sender, listenAddresses));
         await channel.WriteEofAsync();
 
         using MemoryStream bytes = new(await reading.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -196,11 +253,24 @@ public class MLDsaIdentifyTests
     private static async Task<byte[]> ReadToEndAsync(IChannel channel)
     {
         using MemoryStream bytes = new();
-        await foreach (ReadOnlySequence<byte> chunk in channel.ReadAllAsync())
+        await foreach (ReadResult chunk in channel.ReadAllAsync())
         {
-            bytes.Write(chunk.ToArray());
+            bytes.Write(chunk.Span);
         }
         return bytes.ToArray();
+    }
+
+    private static ProtocolStackSettings StackWith(string[] protocols) =>
+        new() { Protocols = protocols.ToDictionary(id => new ProtocolRef(new AdvertisedProtocol(id)), _ => Array.Empty<ProtocolRef>()) };
+
+    // Distinct ids of the same length, as an application with many registered protocols has.
+    private static string[] ProtocolIds(int count) =>
+        [.. Enumerable.Range(0, count).Select(i => $"/app/{i:d4}/".PadRight(ProtocolIdLength, 'p'))];
+
+    private sealed class AdvertisedProtocol(string id) : ISessionListenerProtocol
+    {
+        public string Id => id;
+        public Task ListenAsync(IChannel channel, ISessionContext context) => Task.CompletedTask;
     }
 
     private static ISessionContext SenderContext(Identity identity, Multiaddress[] listenAddresses)

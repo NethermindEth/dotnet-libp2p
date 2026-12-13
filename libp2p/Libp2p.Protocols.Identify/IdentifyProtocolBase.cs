@@ -25,6 +25,9 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
     // As go-libp2p does, a sender may spread one identify over several messages, which
     // the reader merges. An ML-DSA key with its signed peer record does not fit in one.
     private const int MaxMessages = 10;
+    // The reader accepts fewer than MaxMessages, so this is the most a sender may write.
+    private const int MaxSentMessages = MaxMessages - 1;
+    private static readonly int ProtocolTagSize = CodedOutputStream.ComputeTagSize(Identify.Dto.Identify.ProtocolsFieldNumber);
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     // Bound retained metadata independently of the Identify wire message limit.
@@ -133,8 +136,8 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
                 throw new InvalidDataException($"Incoming protobuf message size {length} exceeds the limit of {MaxMessageLength}");
             }
 
-            using ReadResult read = await channel.ReadOwnedAsync((int)length, token: token);
-            merged.MergeFrom(Identify.Dto.Identify.Parser.ParseFrom(read.OrThrow()));
+            using ReadResult read = await channel.ReadAsync((int)length, token: token);
+            merged.MergeFrom(Identify.Dto.Identify.Parser.ParseFrom(read.OrThrow().Span));
         }
         throw new InvalidDataException($"Identify arrived in {MaxMessages} or more messages");
     }
@@ -146,13 +149,13 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         ulong length = 0;
         for (int i = 0; i < MaxVarintBytes; i++)
         {
-            using ReadResult read = await channel.ReadOwnedAsync(1, token: token);
+            using ReadResult read = await channel.ReadAsync(1, token: token);
             if (i == 0 && isEndAllowed && read.Result == IOResult.Ended)
             {
                 return null;
             }
 
-            byte next = read.OrThrow().FirstSpan[0];
+            byte next = read.OrThrow().Span[0];
             if (i == MaxVarintBytes - 1 && (next & 0x7f) > 1)
             {
                 break;
@@ -235,11 +238,28 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         Multiaddress[] advertisedAddresses = ExpandWildcardAddresses(context.Peer.ListenAddresses).ToArray();
         Identify.Dto.Identify[] messages = SplitToFit(BuildIdentity(context, advertisedAddresses, idVersion));
 
-        // Addresses are in both parts. Leave the last ones out until each part fits.
+        // Addresses are in the signed peer record too, which cannot be divided. Leave the
+        // last ones out until each part fits.
         while (advertisedAddresses.Length > 0 && messages.Any(m => m.CalculateSize() > MaxMessageLength))
         {
             advertisedAddresses = advertisedAddresses[..^1];
             messages = SplitToFit(BuildIdentity(context, advertisedAddresses, idVersion));
+        }
+
+        if (messages.Length > MaxSentMessages)
+        {
+            _logger?.LogWarning("Identify needs {count} messages and a reader accepts {max}: the last protocol ids are left out", messages.Length, MaxSentMessages);
+            messages = WithoutLastProtocolMessages(messages, messages.Length - MaxSentMessages);
+        }
+
+        // Nothing is written unless all of it can be read.
+        foreach (Identify.Dto.Identify message in messages)
+        {
+            int size = message.CalculateSize();
+            if (size > MaxMessageLength)
+            {
+                throw new Libp2pException($"Identify message of {size} bytes exceeds the limit of {MaxMessageLength}");
+            }
         }
 
         foreach (Identify.Dto.Identify message in messages)
@@ -251,18 +271,47 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
 
     /// <summary>
     /// A message that fits within <see cref="MaxMessageLength"/> goes out whole. Otherwise the
-    /// signed peer record goes in a message of its own after the rest, as go-libp2p sends it.
+    /// signed peer record goes in a message of its own after the rest, as go-libp2p sends it,
+    /// and the protocol ids that do not fit in the first message go in messages between the
+    /// two. The reader adds repeated fields up, so it sees one list.
     /// </summary>
     private static Identify.Dto.Identify[] SplitToFit(Identify.Dto.Identify identify)
     {
-        if (!identify.HasSignedPeerRecord || identify.CalculateSize() <= MaxMessageLength)
+        if (identify.CalculateSize() <= MaxMessageLength)
         {
             return [identify];
         }
 
-        Identify.Dto.Identify rest = identify.Clone();
-        rest.ClearSignedPeerRecord();
-        return [rest, new Identify.Dto.Identify { SignedPeerRecord = identify.SignedPeerRecord }];
+        Identify.Dto.Identify first = identify.Clone();
+        first.ClearSignedPeerRecord();
+        first.Protocols.Clear();
+
+        List<Identify.Dto.Identify> messages = [first];
+        int size = first.CalculateSize();
+        foreach (string protocol in identify.Protocols)
+        {
+            int entrySize = ProtocolTagSize + CodedOutputStream.ComputeStringSize(protocol);
+            if (size + entrySize > MaxMessageLength && messages[^1].Protocols.Count > 0)
+            {
+                messages.Add(new Identify.Dto.Identify());
+                size = 0;
+            }
+            messages[^1].Protocols.Add(protocol);
+            size += entrySize;
+        }
+
+        if (identify.HasSignedPeerRecord)
+        {
+            messages.Add(new Identify.Dto.Identify { SignedPeerRecord = identify.SignedPeerRecord });
+        }
+        return [.. messages];
+    }
+
+    /// <summary>Drops the last messages that carry only protocol ids. The signed peer record, if any, stays last.</summary>
+    private static Identify.Dto.Identify[] WithoutLastProtocolMessages(Identify.Dto.Identify[] messages, int count)
+    {
+        int tail = messages[^1].HasSignedPeerRecord ? 1 : 0;
+        return [.. messages[..^(count + tail)], .. messages[^tail..]];
     }
 
     private Identify.Dto.Identify BuildIdentity(ISessionContext context, Multiaddress[] advertisedAddresses, ulong idVersion)
