@@ -263,6 +263,110 @@ public class AutoTlsReachabilityTests
         await harness.Acme.Attempted.Task.WaitAsync(Timeout);
     }
 
+    /// <summary>
+    /// A 90-day certificate against the default 30-day RenewBefore is due in 60, and Task.Delay
+    /// refuses a wait beyond about 49.7 days. The throw was caught as an issuance failure, the catch
+    /// retried after RetryDelay, and each success reset the backoff -- so the loop spent a fresh
+    /// Let's Encrypt order every retry while a perfectly good certificate was published.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately on the real clock. Task.Delay applies that limit to the system provider, but a
+    /// custom TimeProvider goes through CreateTimer without the check, so a ManualTimeProvider
+    /// accepts sixty days and hides the defect entirely. Do not simplify this to a manual clock.
+    /// </remarks>
+    [TestCase(true, TestName = "from the store")]
+    [TestCase(false, TestName = "freshly issued")]
+    public async Task ALongLivedCertificateIsNotReissuedBeforeItIsDue(bool cached)
+    {
+        await using Harness harness = new(gate: null, retryDelay: TimeSpan.FromMilliseconds(20));
+        Identity identity = TestPeers.Identity(16);
+
+        if (cached)
+        {
+            using X509Certificate2 stored = Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(90));
+            harness.Save(identity, stored);
+        }
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+
+        Assert.That(
+            await harness.Manager.WaitForCertificateAsync(new CancellationTokenSource(Timeout).Token),
+            Is.Not.Null);
+
+        // Twenty-five times the retry interval: with the wait throwing, that is twenty-five orders.
+        await Task.Delay(500);
+
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(cached ? 0 : 1),
+            "a certificate was issued while the published one was far from renewal");
+    }
+
+    /// <summary>
+    /// The renewal wait is made of intervals a timer accepts, so no single wait may exceed the limit
+    /// and passing one interval must not be read as the deadline.
+    /// </summary>
+    [Test]
+    public async Task TheRenewalWaitIsMadeOfIntervalsATimerAccepts()
+    {
+        ManualTimeProvider clock = new();
+        await using Harness harness = new(gate: null, clock, retryDelay: TimeSpan.FromMilliseconds(20));
+        Identity identity = TestPeers.Identity(17);
+
+        using X509Certificate2 stored = Harness.SelfSigned(clock.GetUtcNow().AddDays(90));
+        harness.Save(identity, stored);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await harness.Manager.WaitForCertificateAsync(new CancellationTokenSource(Timeout).Token);
+        await SpinUntilAsync(() => clock.ActiveTimers > 0);
+
+        // Two properties together, because either alone is satisfied by the broken version: an
+        // oversized delay throws before a timer is ever created, so its absence from DueTimes proves
+        // nothing on its own, and what is left behind is only the retry interval.
+        TimeSpan limit = TimeSpan.FromMilliseconds(4294967294);
+        Assert.That(clock.DueTimes, Has.All.LessThanOrEqualTo(limit),
+            "a wait was set beyond what a timer accepts");
+        Assert.That(clock.DueTimes, Has.Some.GreaterThan(TimeSpan.FromDays(1)),
+            "the loop is retrying rather than waiting out the renewal");
+
+        // Past the first interval, still well short of the 60-day deadline.
+        clock.Advance(TimeSpan.FromDays(25));
+        await Task.Delay(300);
+        Assert.That(harness.Acme.Attempts, Is.Zero, "an interval boundary was mistaken for the deadline");
+
+        clock.Advance(TimeSpan.FromDays(40));
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1));
+    }
+
+    private static async Task SpinUntilAsync(Func<bool> condition)
+    {
+        for (int attempt = 0; attempt < 200 && !condition(); attempt++)
+        {
+            await Task.Delay(25);
+        }
+    }
+
+
+    /// <summary>Stopping during one of those intervals ends the loop rather than hanging it.</summary>
+    [Test]
+    public async Task StoppingDuringTheRenewalWaitEndsTheLoop()
+    {
+        ManualTimeProvider clock = new();
+        await using Harness harness = new(gate: null, clock, retryDelay: TimeSpan.FromMilliseconds(20));
+        Identity identity = TestPeers.Identity(18);
+
+        using X509Certificate2 stored = Harness.SelfSigned(clock.GetUtcNow().AddDays(90));
+        harness.Save(identity, stored);
+
+        harness.Manager.Configure(identity, [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await harness.Manager.WaitForCertificateAsync(new CancellationTokenSource(Timeout).Token);
+
+        await harness.Manager.StopAsync(CancellationToken.None).WaitAsync(Timeout);
+        Assert.That(harness.Acme.Attempts, Is.Zero);
+    }
+
     private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
     {
         public TaskCompletionSource Consulted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -276,7 +380,9 @@ public class AutoTlsReachabilityTests
         }
     }
 
-    private sealed class AcmeStub(IOptions<AutoTlsOptions> options, FileCertificateStore store, P2pForgeClient forge)
+    private sealed class AcmeStub(
+        IOptions<AutoTlsOptions> options, FileCertificateStore store, P2pForgeClient forge,
+        TimeProvider clock, TimeSpan lifetime)
         : AcmeFlow(options, store, forge)
     {
         private int _attempts;
@@ -294,7 +400,7 @@ public class AutoTlsReachabilityTests
             return Task.FromResult(SelfSigned());
         }
 
-        private static X509Certificate2 SelfSigned() => Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(90));
+        private X509Certificate2 SelfSigned() => Harness.SelfSigned(clock.GetUtcNow() + lifetime);
     }
 
     /// <summary>A manager over a throwaway store directory, so no run reads another's certificate.</summary>
@@ -303,8 +409,13 @@ public class AutoTlsReachabilityTests
         private readonly string _storePath;
         private readonly FileCertificateStore _store;
 
-        public Harness(IAutoTlsReachabilityGate? gate, TimeProvider? clock = null, TimeSpan? retryDelay = null)
+        public Harness(
+            IAutoTlsReachabilityGate? gate,
+            TimeProvider? clock = null,
+            TimeSpan? retryDelay = null,
+            TimeSpan? issuedLifetime = null)
         {
+            Clock = clock ?? TimeProvider.System;
             _storePath = Path.Combine(Path.GetTempPath(), "autotls-tests", Guid.NewGuid().ToString("N"));
             IOptions<AutoTlsOptions> options = Options.Create(new AutoTlsOptions
             {
@@ -313,9 +424,12 @@ public class AutoTlsReachabilityTests
             });
 
             _store = new FileCertificateStore(options);
-            Acme = new AcmeStub(options, _store, new P2pForgeClient(new HttpClient(), options));
+            Acme = new AcmeStub(options, _store, new P2pForgeClient(new HttpClient(), options),
+                Clock, issuedLifetime ?? TimeSpan.FromDays(90));
             Manager = new AutoTlsCertificateManager(options, _store, Acme, gate, timeProvider: clock);
         }
+
+        public TimeProvider Clock { get; }
 
         public AcmeStub Acme { get; }
         public AutoTlsCertificateManager Manager { get; }

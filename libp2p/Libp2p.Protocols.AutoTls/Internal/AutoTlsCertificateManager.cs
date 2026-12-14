@@ -31,6 +31,10 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
     private readonly Lock _configureLock = new();
     private TaskCompletionSource _configured = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>The longest single wait a timer accepts is about 49.7 days; this stays inside it.</summary>
+    private static readonly TimeSpan MaxTimerInterval = TimeSpan.FromDays(24);
+
+    private DateTime? _renewAfter;
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private Identity? _identity;
@@ -51,6 +55,8 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         _logger = logger;
         _clock = timeProvider ?? TimeProvider.System;
     }
+
+    private DateTime Now => _clock.GetUtcNow().UtcDateTime;
 
     public X509Certificate2? Current { get; private set; }
     public event Action<X509Certificate2>? CertificateChanged;
@@ -135,25 +141,24 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                     // Read once. After this, a certificate in hand came from issuance, not the disk.
                     cacheRead = true;
                     X509Certificate2? cached = _store.TryLoad(peerId);
-                    if (cached is not null && ExpiryOf(cached) > DateTime.UtcNow)
+                    if (cached is not null && ExpiryOf(cached) > Now)
                     {
                         // Serve it before anything can hold renewal back. A restart inside the
                         // renewal window would otherwise leave every listener without a certificate
                         // while a valid one sat on disk, for as long as the gate stayed shut.
                         PublishCertificate(cached);
-
-                        TimeSpan untilRenew = ExpiryOf(cached) - DateTime.UtcNow - _options.RenewBefore;
-                        if (untilRenew > TimeSpan.Zero)
-                        {
-                            _logger?.LogInformation(
-                                "Loaded cached AutoTLS certificate; next renewal in {Delay}", untilRenew);
-                            await Task.Delay(untilRenew, _clock, ct);
-                            continue;
-                        }
-
                         _logger?.LogInformation(
-                            "Cached AutoTLS certificate is inside its renewal window; serving it while renewing");
+                            "Loaded cached AutoTLS certificate; renewal due {Due}", _renewAfter);
                     }
+                }
+
+                // Nothing is issued while what is published is still short of its renewal window.
+                // Checked on every pass rather than trusted to one sleep: a wait that ends early, or
+                // throws because the interval was too long for a timer, must not become an order.
+                if (_renewAfter is { } due && Now < due)
+                {
+                    await WaitUntilAsync(due, ct);
+                    continue;
                 }
 
                 if (_addresses is not { Count: > 0 } addresses)
@@ -181,12 +186,12 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 PublishCertificate(issued);
                 retry = _options.RetryDelay; // reset backoff on success
 
-                TimeSpan delay = ExpiryOf(issued) - DateTime.UtcNow - _options.RenewBefore;
-                if (delay < TimeSpan.Zero)
+                // A certificate that arrives already inside its renewal window would otherwise be
+                // reissued at once, so the floor keeps that to once a minute.
+                if (_renewAfter is not { } renewAt || renewAt <= Now)
                 {
-                    delay = TimeSpan.FromMinutes(1);
+                    _renewAfter = Now + TimeSpan.FromMinutes(1);
                 }
-                await Task.Delay(delay, _clock, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -199,6 +204,27 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 catch (OperationCanceledException) { return; }
                 retry = TimeSpan.FromTicks(Math.Min(retry.Ticks * 2, _options.MaxRetryDelay.Ticks));
             }
+        }
+    }
+
+    /// <summary>Waits until <paramref name="deadline"/>, in intervals a timer accepts.</summary>
+    /// <remarks>
+    /// A timer cannot be set beyond about 49.7 days. A 90-day certificate against the default
+    /// 30-day <see cref="AutoTlsOptions.RenewBefore"/> asks for 60, so a single wait of that length
+    /// threw, the catch retried after <see cref="AutoTlsOptions.RetryDelay"/>, and the loop spent a
+    /// fresh order on every retry. Several bounded waits reach the same instant without that.
+    /// </remarks>
+    private async Task WaitUntilAsync(DateTime deadline, CancellationToken ct)
+    {
+        while (true)
+        {
+            TimeSpan remaining = deadline - Now;
+            if (remaining <= TimeSpan.Zero)
+            {
+                return;
+            }
+
+            await Task.Delay(remaining > MaxTimerInterval ? MaxTimerInterval : remaining, _clock, ct);
         }
     }
 
@@ -250,6 +276,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         try
         {
             Current = cert;
+            _renewAfter = ExpiryOf(cert) - _options.RenewBefore;
             if (!_firstIssued.Task.IsCompleted)
             {
                 _firstIssued.TrySetResult(cert);
