@@ -46,10 +46,12 @@ namespace Nethermind.Libp2p.Core.Dto {
     [pbr::OriginalName("Ed25519")] Ed25519 = 1,
     [pbr::OriginalName("Secp256k1")] Secp256K1 = 2,
     [pbr::OriginalName("ECDSA")] Ecdsa = 3,
-    /// <summary>
-    /// Generic containers (libp2p/specs#711, not final): a DER SubjectPublicKeyInfo
-    /// and a DER OneAsymmetricKey. Only ML-DSA keys are accepted in them.
-    /// </summary>
+    /**
+     * <summary>
+     *  Generic containers (libp2p/specs#711, not final): a DER SubjectPublicKeyInfo
+     *  and a DER OneAsymmetricKey. Only ML-DSA keys are accepted in them.
+     * </summary>
+     */
     [pbr::OriginalName("PKIX")] Pkix = 64,
     [pbr::OriginalName("PKCS8")] Pkcs8 = 65,
   }
