@@ -105,6 +105,44 @@ public class MLDsaIdentifyTests
         Assert.That(SigningHelper.VerifyPeerRecord(sent[1].SignedPeerRecord, sender.PublicKey, out _), Is.True);
     }
 
+    [TestCase(MLDsa87, 1, 1)]
+    [TestCase(MLDsa87, 40, 2)]
+    [TestCase(MLDsa87, 400, 2)]
+    [TestCase(MLDsa87, 4000, 2)]
+    [TestCase(MLDsa65, 4000, 2)]
+    [TestCase(Ed25519, 4000, 2)]
+    public async Task TheRecordIsSignedAtMostTwiceHoweverManyAddressesAreLeftOut(int parameterSet, int addresses, int expectedSignatures)
+    {
+        Identity sender = parameterSet == Ed25519 ? new Identity() : MLDsaIdentity(parameterSet);
+        SignatureCountingIdentify protocol = new(StackWith([]));
+
+        List<Identify> sent = await SendAsync(protocol, sender, Ip6Addresses(addresses));
+
+        Assert.That(protocol.Signatures, Is.EqualTo(expectedSignatures));
+        Assert.That(sent.Select(m => m.CalculateSize()), Is.All.LessThanOrEqualTo(MaxMessageLength));
+        Assert.That(SigningHelper.VerifyPeerRecord(sent[^1].SignedPeerRecord, sender.PublicKey, out _), Is.True);
+    }
+
+    [TestCase(Ed25519)]
+    [TestCase(MLDsa44)]
+    [TestCase(MLDsa65)]
+    [TestCase(MLDsa87)]
+    public async Task TheAddressesSentAreTheLongestPrefixThatFits(int parameterSet)
+    {
+        Identity sender = parameterSet == Ed25519 ? new Identity() : MLDsaIdentity(parameterSet);
+        Multiaddress[] addresses = Ip6Addresses(400);
+
+        List<Identify> sent = await SendAsync(sender, addresses);
+        int kept = sent[0].ListenAddrs.Count;
+        List<Identify> exact = await SendAsync(sender, addresses[..kept]);
+        List<Identify> oneMore = await SendAsync(sender, addresses[..(kept + 1)]);
+
+        Assert.That(kept, Is.GreaterThan(0).And.LessThan(addresses.Length));
+        Assert.That(sent[0].ListenAddrs, Is.EqualTo(addresses[..kept].Select(a => ByteString.CopyFrom(a.ToBytes()))));
+        Assert.That(exact[0].ListenAddrs, Has.Count.EqualTo(kept));
+        Assert.That(oneMore[0].ListenAddrs, Has.Count.EqualTo(kept), "one more address must not fit");
+    }
+
     [TestCase(Ed25519, 1)]
     [TestCase(MLDsa44, 2)]
     [TestCase(MLDsa65, 3)]
@@ -234,11 +272,14 @@ public class MLDsaIdentifyTests
         }
     }
 
-    private static async Task<List<Identify>> SendAsync(Identity sender, Multiaddress[] listenAddresses, string[]? protocols = null)
+    private static Task<List<Identify>> SendAsync(Identity sender, Multiaddress[] listenAddresses, string[]? protocols = null) =>
+        SendAsync(new IdentifyProtocol(StackWith(protocols ?? [])), sender, listenAddresses);
+
+    private static async Task<List<Identify>> SendAsync(IdentifyProtocol protocol, Identity sender, Multiaddress[] listenAddresses)
     {
         Channel channel = new();
         Task<byte[]> reading = ReadToEndAsync(channel.Reverse);
-        await new IdentifyProtocol(StackWith(protocols ?? [])).ListenAsync(channel, SenderContext(sender, listenAddresses));
+        await protocol.ListenAsync(channel, SenderContext(sender, listenAddresses));
         await channel.WriteEofAsync();
 
         using MemoryStream bytes = new(await reading.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -266,6 +307,17 @@ public class MLDsaIdentifyTests
     // Distinct ids of the same length, as an application with many registered protocols has.
     private static string[] ProtocolIds(int count) =>
         [.. Enumerable.Range(0, count).Select(i => $"/app/{i:d4}/".PadRight(ProtocolIdLength, 'p'))];
+
+    private sealed class SignatureCountingIdentify(IProtocolStackSettings stack) : IdentifyProtocol(stack)
+    {
+        public int Signatures { get; private set; }
+
+        internal override ByteString SignPeerRecord(Identity identity, Multiaddress[] advertisedAddresses, ulong idVersion)
+        {
+            Signatures++;
+            return base.SignPeerRecord(identity, advertisedAddresses, idVersion);
+        }
+    }
 
     private sealed class AdvertisedProtocol(string id) : ISessionListenerProtocol
     {
