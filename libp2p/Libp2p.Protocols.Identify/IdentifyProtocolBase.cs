@@ -190,15 +190,41 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
 
         // Keep LAN addresses in ListenAddrs. Exclude loopback and unspecified addresses.
         ByteString[] endpoints = advertisedAddresses
-            .Select(a => (Endpoint: a.ToEndPoint(out ProtocolType protocol), Protocol: protocol))
-            .Where(a => !a.Endpoint.Address.IsLoopbackAddress() && !a.Endpoint.Address.IsUnspecified())
-            .Select(a => ByteString.CopyFrom(a.Endpoint.ToMultiaddress(a.Protocol).ToBytes()))
+            .Where(BelongsInListenAddrs)
+            .Select(a => ByteString.CopyFrom(a.ToBytes()))
             .ToArray();
 
         identify.ListenAddrs.AddRange(endpoints);
 
         await channel.WriteSizeAndProtobufAsync(identify);
         _logger?.LogDebug("Sent peer info {identify}", identify);
+    }
+
+    /// <summary>Whether an advertised address belongs in <c>ListenAddrs</c>.</summary>
+    /// <remarks>
+    /// An address with an IP component is judged on that IP through <c>ToEndPoint</c>, which
+    /// normalizes an IPv4-mapped form before the loopback and unspecified tests see it. One with no
+    /// IP component -- a hostname -- is kept: it is neither, and <c>ToEndPoint</c> represents it as
+    /// <see cref="IPAddress.Any"/>, which would drop it. The address is then sent as it stands,
+    /// because an <see cref="IPEndPoint"/> keeps only a host and a port, losing a hostname entirely
+    /// and everything after <c>/tcp</c>, <c>/wss</c> among it.
+    /// </remarks>
+    private static bool BelongsInListenAddrs(Multiaddress address)
+    {
+        if (!address.Has<IP4>() && !address.Has<IP6>())
+        {
+            return true;
+        }
+
+        try
+        {
+            IPEndPoint endpoint = address.ToEndPoint(out _);
+            return !endpoint.Address.IsLoopbackAddress() && !endpoint.Address.IsUnspecified();
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -209,6 +235,16 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
     {
         foreach (Multiaddress addr in addresses)
         {
+            // A hostname carries no IP component, so it is not a wildcard whatever IPEndPoint makes
+            // of it. Without this, ToEndPoint represents /dns4/<host>/tcp/443/wss as IPAddress.Any
+            // and the address is replaced by local-interface TCP endpoints for a transport the node
+            // is not listening on.
+            if (!addr.Has<IP4>() && !addr.Has<IP6>())
+            {
+                yield return addr;
+                continue;
+            }
+
             IPEndPoint? endpoint = null;
             ProtocolType proto = default;
             try
