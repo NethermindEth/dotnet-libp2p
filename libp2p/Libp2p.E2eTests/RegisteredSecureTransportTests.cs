@@ -45,6 +45,9 @@ public class RegisteredSecureTransportTests
 
             ISession outbound = await dialer.DialAsync(destination, deadline.Token).WaitAsync(deadline.Token);
             ISession inbound = await accepted.Reader.ReadAsync(deadline.Token);
+            Assert.That(outbound.Direction, Is.EqualTo(ConnectionDirection.Outbound));
+            Assert.That(inbound.Direction, Is.EqualTo(ConnectionDirection.Inbound));
+            Assert.That(inbound.LocalAddress?.ToString(), Is.EqualTo(destination.ToString().Split("/p2p/")[0]));
             Assert.That(outbound.RemotePeerId, Is.EqualTo(listener.Identity.PeerId));
             Assert.That(inbound.RemotePeerId, Is.EqualTo(dialer.Identity.PeerId));
             // Collect temporary certificate/key wrappers after authentication. Native TLS

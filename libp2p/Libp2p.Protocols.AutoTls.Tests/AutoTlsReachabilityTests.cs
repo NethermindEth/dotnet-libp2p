@@ -6,6 +6,7 @@ using Multiformats.Address;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols.AutoTls.Internal;
+using NSubstitute;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -52,9 +53,144 @@ public class AutoTlsReachabilityTests
         Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { Announced }));
     }
 
-    /// <summary>No gate registered is permissive: a node told nothing about itself still asks.</summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ListenerWaitsForAPublicInboundConnectionOnTheCurrentProbeEndpoint(bool renewing)
+    {
+        await using Harness harness = new(gate: null);
+        ILocalPeer peer = Substitute.For<ILocalPeer>();
+        peer.Identity.Returns(TestPeers.Identity(3));
+        using X509Certificate2? cached = renewing ? Harness.SelfSigned(DateTimeOffset.UtcNow.AddDays(10)) : null;
+        if (cached is not null) harness.Save(peer.Identity, cached);
+        using SemaphoreSlim inspected = new(0);
+        peer.Sessions.Returns(_ =>
+        {
+            inspected.Release();
+            return Array.Empty<ISession>();
+        });
+
+        ITlsCertificateProvider provider = harness.Manager;
+        Multiaddress initial = "/ip4/1.1.1.1/tcp/4001";
+        Multiaddress current = "/ip4/1.1.1.1/tcp/4002";
+        Multiaddress probe = $"{current}/p2p/{peer.Identity.PeerId}";
+        using IDisposable? original = provider.RegisterListener(peer, [probe]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        Task snapshot = inspected.WaitAsync();
+        Task first = await Task.WhenAny(snapshot, harness.Acme.Attempted.Task).WaitAsync(Timeout);
+        Assert.That(first, Is.SameAs(snapshot), "The listener ordered before checking reachability.");
+        Assert.That(harness.Manager.Current?.Thumbprint, Is.EqualTo(cached?.Thumbprint));
+
+        using (provider.RegisterListener(peer, [initial]))
+        {
+            await inspected.WaitAsync().WaitAsync(Timeout);
+        }
+        // Removing the newer listener restores the older one's probes.
+        await inspected.WaitAsync().WaitAsync(Timeout);
+        peer.OnConnected += Raise.Event<Connected>(Session(initial));
+        peer.OnConnected += Raise.Event<Connected>(Session(current));
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1));
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { probe }));
+    }
+
     [Test]
-    public async Task NoGateIsPermissive()
+    public async Task RemovingTheLastListenerReleasesThePendingGate()
+    {
+        await using Harness harness = new(gate: null);
+        ILocalPeer peer = Substitute.For<ILocalPeer>();
+        peer.Identity.Returns(TestPeers.Identity(3));
+        TaskCompletionSource subscribed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        peer.When(p => p.OnConnected += Arg.Any<Connected>()).Do(_ => subscribed.TrySetResult());
+        peer.When(p => p.OnConnected -= Arg.Any<Connected>()).Do(_ => released.TrySetResult());
+        Multiaddress probe = "/ip4/1.1.1.1/tcp/4001";
+
+        using (harness.Manager.RegisterListener(peer, [probe]))
+        {
+            await harness.Manager.StartAsync(CancellationToken.None);
+            await subscribed.Task.WaitAsync(Timeout);
+        }
+        await released.Task.WaitAsync(Timeout);
+        peer.OnConnected += Raise.Event<Connected>(Session(probe));
+        await harness.Manager.StopAsync(CancellationToken.None).WaitAsync(Timeout);
+        Assert.That(harness.Acme.Attempts, Is.Zero);
+    }
+
+    [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip4/1.1.1.1/tcp/4001", true)]
+    [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip6/::ffff:1.1.1.1/tcp/4001", true)]
+    [TestCase("/ip6/2606:4700:4700::1111/udp/4001/quic-v1", "/ip6/2606:4700:4700::1111/udp/4001/quic-v1", true)]
+    [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip4/1.1.1.1/udp/4001/quic-v1", false)]
+    [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip4/1.1.1.1/tcp/4002", false)]
+    [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip4/1.0.0.1/tcp/4001", false)]
+    [TestCase("/ip4/1.1.1.1/tcp/4001/p2p-circuit", "/ip4/1.1.1.1/tcp/4001", false)]
+    [TestCase("/ip4/127.0.0.1/tcp/4001", "/ip4/127.0.0.1/tcp/4001", false)]
+    public async Task ExistingSessionMustMatchThePublicProbe(string probe, string bound, bool expected)
+    {
+        ILocalPeer peer = Substitute.For<ILocalPeer>();
+        peer.Identity.Returns(TestPeers.Identity(3));
+        ISession session = Session(bound);
+        peer.Sessions.Returns(new[] { session });
+        TaskCompletionSource changed = new();
+        InboundReachabilityGate gate = new(peer, changed.Task);
+        ValueTask<bool> check = gate.IsReachableAsync([probe], CancellationToken.None);
+        changed.SetResult();
+        Assert.That(await check, Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task OnlyAnInitializedDirectPublicInboundSessionCanOpenTheGate()
+    {
+        ILocalPeer peer = Substitute.For<ILocalPeer>();
+        peer.Identity.Returns(TestPeers.Identity(3));
+        Multiaddress probe = "/ip4/1.1.1.1/tcp/4001";
+        ISession outbound = Session(probe);
+        outbound.Direction.Returns(ConnectionDirection.Outbound);
+        ISession local = Session(probe);
+        local.RemoteAddress.Returns(Multiaddress.Decode("/ip4/192.168.0.2/tcp/3434"));
+        ISession relayed = Session(probe);
+        relayed.RemoteAddress.Returns(Multiaddress.Decode("/ip4/8.8.8.8/tcp/3434/p2p-circuit"));
+        ISession closing = Session(probe);
+        closing.Closed.Returns(new CancellationToken(canceled: true));
+        ISession initializing = Session(probe);
+        initializing.IsInitialized.Returns(false);
+        ISession self = Session(probe);
+        self.RemoteAddress.Returns(Multiaddress.Decode("/ip6/::ffff:1.1.1.1/tcp/2345"));
+        peer.Sessions.Returns(new[] { outbound, local, relayed, closing, initializing, self });
+
+        using CancellationTokenSource cancellation = new();
+        InboundReachabilityGate gate = new(peer, new TaskCompletionSource().Task);
+        Task<bool> check = gate.IsReachableAsync([probe], cancellation.Token).AsTask();
+        Assert.That(check.IsCompleted, Is.False);
+        await cancellation.CancelAsync();
+        Assert.CatchAsync<OperationCanceledException>(async () => await check.WaitAsync(Timeout));
+        peer.Received().OnConnected -= Arg.Any<Connected>();
+    }
+
+    [Test]
+    public async Task CustomGateCanConfirmAPortMappingWithoutAnInboundSession()
+    {
+        await using Harness harness = new(new GateStub(reachable: true));
+        ILocalPeer peer = Substitute.For<ILocalPeer>();
+        peer.Identity.Returns(TestPeers.Identity(3));
+        using IDisposable? registration = harness.Manager.RegisterListener(peer, ["/ip4/1.1.1.1/tcp/4001"]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+        _ = peer.DidNotReceive().Sessions;
+    }
+
+    private static ISession Session(Multiaddress local)
+    {
+        ISession session = Substitute.For<ISession>();
+        session.IsInitialized.Returns(true);
+        session.Direction.Returns(ConnectionDirection.Inbound);
+        session.LocalAddress.Returns(local);
+        session.RemoteAddress.Returns(Multiaddress.Decode("/ip4/8.8.8.8/tcp/2345"));
+        return session;
+    }
+
+    /// <summary>Manual configuration supplies addresses the caller has already checked.</summary>
+    [Test]
+    public async Task ManualConfigurationAcceptsCallerVerifiedAddresses()
     {
         await using Harness harness = new(gate: null);
 
