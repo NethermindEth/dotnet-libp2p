@@ -17,9 +17,6 @@ public partial class PubsubRouter
     private PubsubSettings.SignaturePolicy SignaturePolicyFor(string topic) =>
         topicState.TryGetValue(topic, out Topic? state) && state.SignaturePolicy is { } policy ? policy : _settings.DefaultSignaturePolicy;
 
-    private Func<PeerId, Message, MessageValidity>? ValidatorFor(string topic) =>
-        topicState.TryGetValue(topic, out Topic? state) && state.Validator is { } validator ? validator : VerifyMessage;
-
     internal void EnsureSignaturePolicySupported(PubsubSettings.SignaturePolicy? policy)
     {
         if (policy is PubsubSettings.SignaturePolicy.StrictNoSign && _settings.GetMessageId == PubsubSettings.ConcatFromAndSeqno)
