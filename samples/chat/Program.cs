@@ -6,10 +6,30 @@ using Microsoft.Extensions.Logging;
 using Multiformats.Address;
 using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Exceptions;
 
+TimeSpan replyTimeout = TimeSpan.FromSeconds(120);
+Lock replyLock = new();
+// The sample server sends one reply per prompt with no request IDs on the wire.
+int pendingReplies = 0;
+bool firstServerMessage = true;
+TaskCompletionSource? repliesReceived = null;
 var chatProtocol = new ChatProtocol
 {
-    OnServerMessage = msg => Console.WriteLine("AI: {0}", msg)
+    OnServerMessage = msg =>
+    {
+        Console.WriteLine("AI: {0}", msg);
+        lock (replyLock)
+        {
+            // The sample server's greeting can arrive after the first prompt is sent.
+            bool isGreeting = firstServerMessage && msg == "Hello from AI!";
+            firstServerMessage = false;
+            if (!isGreeting && pendingReplies > 0 && --pendingReplies == 0)
+            {
+                repliesReceived?.TrySetResult();
+            }
+        }
+    }
 };
 
 ServiceProvider serviceProvider = new ServiceCollection()
@@ -50,71 +70,102 @@ try
 {
     await using ILocalPeer localPeer = peerFactory.Create();
     ISession remotePeer = await localPeer.DialAsync(remoteAddr, cancellation.Token);
-
+    using CancellationTokenSource inputCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation.Token);
     Task chatTask = remotePeer.DialAsync<ChatProtocol>(cancellation.Token);
-    Task readyTask = chatProtocol.Ready.Task.WaitAsync(cancellation.Token);
-    Task completed = await Task.WhenAny(chatTask, readyTask);
-    if (completed == chatTask)
+    try
     {
-        await chatTask;
-        throw new InvalidOperationException("Chat protocol closed before it became ready.");
-    }
-
-    await readyTask;
-    Func<string, Task<IOResult>> sendMessage = chatProtocol.OnClientMessage ??
-        throw new InvalidOperationException("Chat protocol became ready without a send delegate.");
-
-    Console.WriteLine("System: Connected via {0}", remotePeer.RemoteAddress);
-
-    if (singleMessage is not null)
-    {
-        // Capture the reply to the sent message. The server sends a greeting on
-        // connect, and it can race with this handler swap on stackless transports.
-        TaskCompletionSource<string> reply = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        bool messageSent = false;
-        chatProtocol.OnServerMessage = msg =>
+        Task readyTask = chatProtocol.Ready.Task.WaitAsync(cancellation.Token);
+        if (await Task.WhenAny(chatTask, readyTask) == chatTask)
         {
-            Console.WriteLine("AI: {0}", msg);
-            if (messageSent && msg != "Hello from AI!")
-            {
-                reply.TrySetResult(msg);
-            }
-        };
+            await chatTask;
+            throw new InvalidOperationException("Chat protocol closed before it became ready.");
+        }
 
-        messageSent = true;
-        await SendMessageAsync(sendMessage, singleMessage);
+        await readyTask;
+        Func<string, Task<IOResult>> sendMessage = chatProtocol.OnClientMessage ??
+            throw new InvalidOperationException("Chat protocol became ready without a send delegate.");
+
+        Console.WriteLine("System: Connected via {0}", remotePeer.RemoteAddress);
+
+        if (singleMessage is not null)
+        {
+            await SendMessageAsync(sendMessage, singleMessage);
+        }
+        else
+        {
+            ConsoleReader reader = new();
+            while (!chatTask.IsCompleted)
+            {
+                Task<string?> read = reader.ReadLineAsync(inputCancellation.Token);
+                if (await Task.WhenAny(read, chatTask) == chatTask || await read is not { } msg)
+                {
+                    break;
+                }
+
+                if (!string.IsNullOrWhiteSpace(msg))
+                {
+                    await SendMessageAsync(sendMessage, msg);
+                }
+            }
+        }
+
+        Task? pending = null;
+        lock (replyLock)
+        {
+            if (pendingReplies > 0)
+            {
+                repliesReceived = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                pending = repliesReceived.Task;
+            }
+        }
+
+        if (pending is not null)
+        {
+            try
+            {
+                await Task.WhenAny(pending, chatTask).WaitAsync(replyTimeout, cancellation.Token);
+                cancellation.Token.ThrowIfCancellationRequested();
+                if (!pending.IsCompleted)
+                {
+                    Console.WriteLine("System: Chat closed before all replies arrived.");
+                }
+            }
+            catch (TimeoutException)
+            {
+                Console.WriteLine("System: Timed out waiting for a reply.");
+            }
+        }
+    }
+    finally
+    {
+        inputCancellation.Cancel();
+        await remotePeer.DisconnectAsync();
         try
         {
-            await reply.Task.WaitAsync(TimeSpan.FromSeconds(120), cancellation.Token);
+            await chatTask;
         }
-        catch (TimeoutException)
+        catch (OperationCanceledException) when (remotePeer.Closed.IsCancellationRequested && !cancellation.IsCancellationRequested)
         {
-            Console.WriteLine("System: Timed out waiting for a reply.");
+            // Disconnecting cancels the outstanding protocol dial.
         }
-        await remotePeer.DisconnectAsync();
-        return;
-    }
-
-    ConsoleReader reader = new();
-    while (!cancellation.IsCancellationRequested)
-    {
-        string msg = await reader.ReadLineAsync(cancellation.Token);
-        if (!string.IsNullOrWhiteSpace(msg))
+        catch (ChannelClosedException)
         {
-            await SendMessageAsync(sendMessage, msg);
+            // The remote can close the chat stream before the session closes.
         }
     }
-
-    await chatTask;
 }
 catch (OperationCanceledException)
 {
     Console.WriteLine("System: Shutting down.");
 }
 
-static async Task SendMessageAsync(Func<string, Task<IOResult>> sendMessage, string message)
+async Task SendMessageAsync(Func<string, Task<IOResult>> sendMessage, string message)
 {
-    if (await sendMessage(message) != IOResult.Ok)
+    lock (replyLock)
+    {
+        pendingReplies++;
+    }
+    if (await sendMessage(message).WaitAsync(cancellation.Token) != IOResult.Ok)
     {
         throw new IOException("Failed to send chat message.");
     }
