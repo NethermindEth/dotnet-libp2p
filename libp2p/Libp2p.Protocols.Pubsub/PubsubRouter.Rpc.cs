@@ -715,7 +715,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
             catch (Exception ex)
             {
                 // A failing validator must not drop the rest of the frame, which can carry other topics.
-                logger?.LogWarning(ex, "Pubsub validator failed for topic {topic}", message.Topic);
+                logger?.LogWarning(ex, "Pubsub validator failed for topic {topic}", authenticated?.Topic ?? message.Topic);
                 validity = MessageValidity.Ignored;
             }
             // A synchronous validator can unsubscribe from inside its callback.

@@ -223,8 +223,9 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
     /// <summary>
     /// Perform only synchronous checks here. Return <see cref="MessageValidity.Deferred"/> to
     /// request admission to the bounded pending store; start asynchronous work in
-    /// <see cref="OnDeferredMessage"/>. Do not mutate the message. A topic with its own
-    /// <see cref="ITopic.Validator"/> uses that instead.
+    /// <see cref="OnDeferredMessage"/>. Do not mutate the message. A callback that throws is logged
+    /// as a warning and counts as <see cref="MessageValidity.Ignored"/>, so its message ID is cached.
+    /// A topic with its own <see cref="ITopic.Validator"/> uses that instead.
     /// </summary>
     public Func<PeerId, Message, MessageValidity>? VerifyMessage = null;
 

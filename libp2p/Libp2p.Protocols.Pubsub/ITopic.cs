@@ -33,7 +33,9 @@ public interface ITopic
     /// than <see cref="MessageValidity.Accepted"/> makes the publish throw. Publish cannot wait for
     /// <see cref="PubsubRouter.CompleteValidation"/>, so a validator that defers must return a final
     /// verdict when the source is the local peer. Publish calls it on the caller's thread, so it must
-    /// be thread safe.
+    /// be thread safe. A validator that throws on a received message is logged as a warning and counts
+    /// as <see cref="MessageValidity.Ignored"/>, so its message ID is cached; on publish the exception
+    /// reaches the caller.
     /// </summary>
     Func<PeerId, Message, MessageValidity>? Validator { get; set; }
 }

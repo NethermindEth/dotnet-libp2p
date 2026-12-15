@@ -73,7 +73,7 @@ Publishing does not create peers by itself. The router sends messages to connect
 
 ## Validating received messages
 
-`VerifyMessage` runs after libp2p signature verification and before the message is delivered, forwarded, or placed in the message cache. Its callback takes the **connected peer that sent the RPC** and the message. Applications using the older message-only callback must add the peer argument. Return `Accepted` to deliver and forward, `Rejected` to record an invalid delivery, `Ignored` to suppress without a penalty, or `Throttled` to drop without caching the message ID. Do not mutate the message in the callback.
+`VerifyMessage` runs after libp2p signature verification and before the message is delivered, forwarded, or placed in the message cache. Its callback takes the **connected peer that sent the RPC** and the message. Applications using the older message-only callback must add the peer argument. Return `Accepted` to deliver and forward, `Rejected` to record an invalid delivery, `Ignored` to suppress without a penalty, or `Throttled` to drop without caching the message ID. A callback that throws is logged as a warning and counts as `Ignored`, so its message ID is cached. Do not mutate the message in the callback.
 
 For asynchronous checks, assign one `OnDeferredMessage` callback before configuring `VerifyMessage` to return `Deferred`, especially when the router is already running. The callback receives the same message instance outside the router lock. Complete it with `CompleteValidation(message, verdict)` before the timeout; a false return means the message is no longer pending, expired, or changed after authentication. A deferred message is not delivered or forwarded while pending.
 
@@ -115,7 +115,7 @@ blocks.Validator = (sourcePeer, message) => IsValidBlock(message.Data.Span)
 blocks.Subscribe();
 ```
 
-The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. `Publish` cannot wait for `CompleteValidation`, so a topic validator that defers must return a final verdict when `sourcePeer` is the local peer, or every publish it defers throws:
+The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. A topic validator that throws on a received message counts as `Ignored`, like `VerifyMessage`, but on `Publish` the exception reaches the caller. `Publish` cannot wait for `CompleteValidation`, so a topic validator that defers must return a final verdict when `sourcePeer` is the local peer, or every publish it defers throws:
 
 ```csharp
 PeerId self = peer.Identity.PeerId;
