@@ -358,8 +358,8 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
     }
 
     /// <summary>
-    /// Completes a message for which <see cref="VerifyMessage"/> returned
-    /// <see cref="MessageValidity.Deferred"/>. The exact message instance passed to the
+    /// Completes a message for which <see cref="VerifyMessage"/> or a topic's
+    /// <see cref="ITopic.Validator"/> returned <see cref="MessageValidity.Deferred"/>. The exact message instance passed to the
     /// validator is required, so a late completion cannot finish a replacement with the same ID.
     /// Returns false if it was not pending, expired, its topic was unsubscribed,
     /// or it was changed after validation began.
@@ -686,7 +686,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
         {
             Message message = messages[i];
             // Interest may change while host-supplied message IDs are computed outside the lock.
-            if (!IsLocallySubscribed(message.Topic))
+            if (!topicState.TryGetValue(message.Topic, out Topic? topic) || !topic.IsSubscribed)
             {
                 continue;
             }
@@ -696,7 +696,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
                 continue;
             }
 
-            if (!message.VerifySignature(_settings.DefaultSignaturePolicy))
+            if (!message.VerifySignature(topic.SignaturePolicy ?? _settings.DefaultSignaturePolicy))
             {
                 // An unauthenticated copy can share the application message ID of a valid message.
                 // It also cannot fulfill an IWANT promise.
@@ -705,9 +705,19 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
                 continue;
             }
 
-            Func<PeerId, Message, MessageValidity>? verify = VerifyMessage;
+            Func<PeerId, Message, MessageValidity>? verify = topic.Validator ?? VerifyMessage;
             Message? authenticated = verify is null ? null : message.Clone();
-            MessageValidity validity = verify?.Invoke(peerId, message) ?? MessageValidity.Accepted;
+            MessageValidity validity;
+            try
+            {
+                validity = verify?.Invoke(peerId, message) ?? MessageValidity.Accepted;
+            }
+            catch (Exception ex)
+            {
+                // A failing validator must not drop the rest of the frame, which can carry other topics.
+                logger?.LogWarning(ex, "Pubsub validator failed for topic {topic}", authenticated?.Topic ?? message.Topic);
+                validity = MessageValidity.Ignored;
+            }
             // A synchronous validator can unsubscribe from inside its callback.
             if (!IsLocallySubscribed(authenticated?.Topic ?? message.Topic))
             {
