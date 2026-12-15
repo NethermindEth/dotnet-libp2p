@@ -8,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using Microsoft.Extensions.Logging;
 using System.Security.Cryptography;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Core.Exceptions;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
@@ -180,10 +181,12 @@ public class TlsProtocol : IConnectionProtocol
         }
 
         context.State.RemotePublicKey = remotePublicKey;
+        PeerId remotePeerId = new(remotePublicKey);
+        context.State.AuthenticatedRemotePeerId = remotePeerId;
 
         if (context.State.RemoteAddress is { } remoteAddress && remoteAddress.GetPeerId() is null)
         {
-            remoteAddress.Add(new P2P(new Identity(remotePublicKey).PeerId.ToString()));
+            remoteAddress.Add(new P2P(remotePeerId.ToString()));
         }
     }
 

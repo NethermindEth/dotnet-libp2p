@@ -45,15 +45,16 @@ public class WirePeerRegistrationTests
     {
         var store = Substitute.For<IProviderStore>();
         using var harness = new KadWireHarness(path, new KadDhtOptions { MaxProvidersPerKey = 2 }, providers: store);
+        harness.Context.State.Returns(new State { RemoteAddress = Multiaddress.Decode($"/p2p/{Id(1)}"), RemotePublicKey = Key(1), AuthenticatedRemotePeerId = Id(1) });
         var message = new Message { Type = Message.Types.MessageType.AddProvider, Key = ByteString.CopyFrom(new byte[] { 1 }) };
         message.ProviderPeers.Add(new Message.Types.Peer { Id = ByteString.CopyFrom(new byte[100_000]) });
         message.ProviderPeers.Add(WirePeer(1));
-        message.ProviderPeers.Add(WirePeer(2));
+        // The third entry is authenticated, so only the Take(MaxProvidersPerKey) limit keeps it from being stored.
+        message.ProviderPeers.Add(WirePeer(1));
         await harness.SendAsync(message);
         await store.Received(1).AddProviderAsync(Arg.Any<ReadOnlyMemory<byte>>(),
             Arg.Is<ProviderRecord>(record => record.PeerId.Equals(Id(1)) && record.Multiaddrs.Count == 0), Arg.Any<CancellationToken>());
-        await store.DidNotReceive().AddProviderAsync(Arg.Any<ReadOnlyMemory<byte>>(),
-            Arg.Is<ProviderRecord>(record => record.PeerId.Equals(Id(2))), Arg.Any<CancellationToken>());
+        await store.Received(1).AddProviderAsync(Arg.Any<ReadOnlyMemory<byte>>(), Arg.Any<ProviderRecord>(), Arg.Any<CancellationToken>());
     }
 
     [TestCase(nameof(KadDhtOptions.MaxPeerIdBytes))]
