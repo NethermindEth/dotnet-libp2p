@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 # SPDX-License-Identifier: MIT
+# cspell:ignore warnaserror ipshipyard hostmaster Corefile ipparser
 
 set -euo pipefail
 cd "$(dirname "$0")"
