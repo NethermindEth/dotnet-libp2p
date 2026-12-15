@@ -99,7 +99,10 @@ The default message ID is built from the `from` and `seqno` fields, which unsign
 ```csharp
 services.AddSingleton(new PubsubSettings
 {
-    GetMessageId = message => new MessageId(SHA256.HashData(message.Data.Span)),
+    // GetMessageId applies to every topic, so keep the default ID for the signed ones.
+    GetMessageId = message => message.Topic == "blocks"
+        ? new MessageId(SHA256.HashData(message.Data.Span))
+        : PubsubSettings.ConcatFromAndSeqno(message),
 });
 ```
 
