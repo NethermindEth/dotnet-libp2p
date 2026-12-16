@@ -18,8 +18,10 @@ namespace Nethermind.Libp2p.Core;
 /// <remarks>
 /// A peer ID is the hash of the encoded public key, so one key must have exactly
 /// one encoding. Parsing re-encodes what was read and rejects the input unless
-/// the bytes are identical. Experimental: the libp2p specification for these key
-/// types is not final.
+/// the bytes are identical. A private key is also refused in the other two forms
+/// of RFC 9881 (expanded key, or seed and expanded key), which re-encode to
+/// themselves. Experimental: the libp2p specification for these key types is not
+/// final.
 /// </remarks>
 internal static class MLDsaKeys
 {
@@ -125,6 +127,14 @@ internal static class MLDsaKeys
                 throw new ArgumentException("The PKCS8 key type only accepts ML-DSA private keys.");
             }
             RequirePureMLDsa(privateKey.Parameters);
+            // RFC 9881 has three forms of one private key (seed, expanded key, both). The
+            // parsed key keeps the form it came in and encodes back to it, so the byte
+            // comparison below cannot tell them apart. A key that came without a seed
+            // has none to convert to, so the form is checked, not converted.
+            if (privateKey.PreferredFormat != MLDsaPrivateKeyParameters.Format.SeedOnly)
+            {
+                throw new ArgumentException("Not the seed-only encoding of an ML-DSA private key.");
+            }
             canonical = Encode(privateKey);
             if (!canonical.AsSpan().SequenceEqual(bytes))
             {

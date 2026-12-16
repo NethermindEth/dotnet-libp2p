@@ -7,6 +7,7 @@ using Nethermind.Libp2p.Core.Exceptions;
 using NUnit.Framework;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Pkcs;
+using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
 
 namespace Nethermind.Libp2p.Core.Tests;
@@ -201,5 +202,52 @@ public class MLDsaIdentityTests
         byte[] pkcs8 = PrivateKeyInfoFactory.CreatePrivateKeyInfo(key).GetDerEncoded();
 
         Assert.That(() => new Identity(pkcs8, KeyType.Pkcs8), Throws.ArgumentException);
+    }
+
+    private static readonly byte[] FormSeed = [.. Enumerable.Range(1, 32).Select(i => (byte)i)];
+
+    private static IEnumerable<TestCaseData> PrivateKeyForms()
+    {
+        MLDsaParameters[] parameterSets = [MLDsaParameters.ml_dsa_44, MLDsaParameters.ml_dsa_65, MLDsaParameters.ml_dsa_87];
+        MLDsaPrivateKeyParameters.Format[] formats =
+        [
+            MLDsaPrivateKeyParameters.Format.SeedOnly,
+            MLDsaPrivateKeyParameters.Format.EncodingOnly,
+            MLDsaPrivateKeyParameters.Format.SeedAndEncoding,
+        ];
+        foreach (MLDsaParameters parameters in parameterSets)
+        {
+            foreach (MLDsaPrivateKeyParameters.Format format in formats)
+            {
+                yield return new TestCaseData(parameters, format).SetArgDisplayNames(parameters.Name, format.ToString());
+            }
+        }
+    }
+
+    // RFC 9881 gives one private key three well-formed containers: the seed, the expanded
+    // key, or both. BouncyCastle reads all three and writes each back in the form it came
+    // in, so only the form itself tells them apart.
+    [TestCaseSource(nameof(PrivateKeyForms))]
+    public void Test_PrivateKey_AcceptsOnlyTheSeedOnlyForm(MLDsaParameters parameters, MLDsaPrivateKeyParameters.Format format)
+    {
+        MLDsaPrivateKeyParameters key = MLDsaPrivateKeyParameters.FromSeed(parameters, FormSeed);
+        byte[] spki = SubjectPublicKeyInfoFactory.CreateSubjectPublicKeyInfo(key.GetPublicKey()).GetDerEncoded();
+        byte[] pkcs8 = PrivateKeyInfoFactory.CreatePrivateKeyInfo(key.WithPreferredFormat(format)).GetDerEncoded();
+
+        // the input is a container the library itself accepts, in the form under test
+        MLDsaPrivateKeyParameters parsed = (MLDsaPrivateKeyParameters)PrivateKeyFactory.CreateKey(pkcs8);
+        Assert.That(parsed.PreferredFormat, Is.EqualTo(format));
+
+        if (format == MLDsaPrivateKeyParameters.Format.SeedOnly)
+        {
+            Identity identity = new(pkcs8, KeyType.Pkcs8);
+
+            Assert.That(identity.PublicKey.Data.ToByteArray(), Is.EqualTo(spki));
+        }
+        else
+        {
+            Assert.That(() => new Identity(pkcs8, KeyType.Pkcs8),
+                Throws.ArgumentException.With.Message.Contains("seed-only"));
+        }
     }
 }
