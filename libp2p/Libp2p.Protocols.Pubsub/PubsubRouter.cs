@@ -407,7 +407,8 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            logger?.LogDebug($"Running pubsub for {string.Join(",", localPeer.ListenAddressesSnapshot)}");
+            if (logger?.IsEnabled(LogLevel.Debug) == true)
+                logger.LogDebug($"Running pubsub for {string.Join(",", localPeer.ListenAddressesSnapshot)}");
 
             if (this.localPeer is not null)
             {
