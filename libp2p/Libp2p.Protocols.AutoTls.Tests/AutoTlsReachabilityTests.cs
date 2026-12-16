@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Multiformats.Address;
 using Nethermind.Libp2p.Core;
@@ -124,7 +125,9 @@ public class AutoTlsReachabilityTests
     [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip4/1.0.0.1/tcp/4001", false)]
     [TestCase("/ip4/1.1.1.1/tcp/4001/p2p-circuit", "/ip4/1.1.1.1/tcp/4001", false)]
     [TestCase("/ip4/127.0.0.1/tcp/4001", "/ip4/127.0.0.1/tcp/4001", false)]
-    public async Task ExistingSessionMustMatchThePublicProbe(string probe, string bound, bool expected)
+    [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip4/1.1.1.1/tcp/4001", true, 3)]
+    [TestCase("/ip4/1.1.1.1/tcp/4001", "/ip4/1.1.1.1/tcp/4001", false, 4)]
+    public async Task ExistingSessionMustMatchThePublicProbe(string probe, string bound, bool expected, int? probePeer = null)
     {
         ILocalPeer peer = Substitute.For<ILocalPeer>();
         peer.Identity.Returns(TestPeers.Identity(3));
@@ -132,6 +135,7 @@ public class AutoTlsReachabilityTests
         peer.Sessions.Returns(new[] { session });
         TaskCompletionSource changed = new();
         InboundReachabilityGate gate = new(peer, changed.Task);
+        if (probePeer is { } index) probe = $"{probe}/p2p/{TestPeers.PeerId(index)}";
         ValueTask<bool> check = gate.IsReachableAsync([probe], CancellationToken.None);
         changed.SetResult();
         Assert.That(await check, Is.EqualTo(expected));
@@ -153,14 +157,18 @@ public class AutoTlsReachabilityTests
         closing.Closed.Returns(new CancellationToken(canceled: true));
         ISession initializing = Session(probe);
         initializing.IsInitialized.Returns(false);
+        initializing.RemoteAddress.Returns(_ => throw new InvalidOperationException("The session is still initializing."));
+        ISession missingLocalAddress = Session(null);
         ISession self = Session(probe);
         self.RemoteAddress.Returns(Multiaddress.Decode("/ip6/::ffff:1.1.1.1/tcp/2345"));
-        peer.Sessions.Returns(new[] { outbound, local, relayed, closing, initializing, self });
+        peer.Sessions.Returns(new[] { outbound, local, relayed, closing, initializing, missingLocalAddress, self });
 
         using CancellationTokenSource cancellation = new();
-        InboundReachabilityGate gate = new(peer, new TaskCompletionSource().Task);
+        ILogger logger = Substitute.For<ILogger>();
+        InboundReachabilityGate gate = new(peer, new TaskCompletionSource().Task, logger);
         Task<bool> check = gate.IsReachableAsync([probe], cancellation.Token).AsTask();
         Assert.That(check.IsCompleted, Is.False);
+        Assert.That(logger.ReceivedCalls().Select(call => call.GetArguments()[0]), Is.EqualTo(new[] { LogLevel.Trace }));
         await cancellation.CancelAsync();
         Assert.CatchAsync<OperationCanceledException>(async () => await check.WaitAsync(Timeout));
         peer.Received().OnConnected -= Arg.Any<Connected>();
@@ -219,7 +227,7 @@ public class AutoTlsReachabilityTests
         Assert.That(harness.Acme.Attempts, Is.Zero);
     }
 
-    private static ISession Session(Multiaddress local)
+    private static ISession Session(Multiaddress? local)
     {
         ISession session = Substitute.For<ISession>();
         session.IsInitialized.Returns(true);

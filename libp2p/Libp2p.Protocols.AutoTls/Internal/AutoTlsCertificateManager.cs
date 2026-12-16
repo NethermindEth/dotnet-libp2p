@@ -159,6 +159,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 Task changed;
                 lock (_configureLock)
                 {
+                    // The newest active listener takes precedence. Manual probes are the fallback.
                     Listener? listener = _listeners.LastOrDefault();
                     peer = listener?.Peer;
                     identity = peer?.Identity ?? _identity;
@@ -228,7 +229,7 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                     _logger?.LogInformation(
                         "Checking for a public inbound session on an AutoTLS probe endpoint. "
                         + "For mapped addresses register an IAutoTlsReachabilityGate.");
-                    reachable = await new InboundReachabilityGate(peer, changed).IsReachableAsync(addresses, ct);
+                    reachable = await new InboundReachabilityGate(peer, changed, _logger).IsReachableAsync(addresses, ct);
                 }
                 ct.ThrowIfCancellationRequested();
                 if (changed.IsCompleted) continue;

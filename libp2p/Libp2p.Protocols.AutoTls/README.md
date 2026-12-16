@@ -92,9 +92,11 @@ external address maps to the local socket.
 services.AddSingleton<IAutoTlsReachabilityGate, MyAutoNatGate>();
 ```
 
-Applications that call `Configure(identity, addresses)` manually have no listener
-to observe. With that overload, the caller is responsible for verifying reachability
-unless it registers a gate.
+AutoTLS uses the probes from the most recently registered listener that is still
+active. When that listener unregisters, the next most recent registration takes
+over. With no active registration, AutoTLS falls back to the addresses supplied
+through `Configure(identity, addresses)`. Callers that supply those addresses must
+verify reachability themselves unless they register a custom gate.
 
 ## Behavior
 
