@@ -51,4 +51,7 @@ public class ContextBase(LocalPeer localPeer, LocalPeer.Session session, Protoco
 
     public void ListenerReady(Multiaddress addr)
         => localPeer.ListenerReady(this, addr);
+
+    public void ListenerBound(Multiaddress addr)
+        => localPeer.ListenerBound(this, addr);
 }

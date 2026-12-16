@@ -3,29 +3,26 @@
 
 internal class ConsoleReader
 {
-    private readonly Queue<TaskCompletionSource<string>> _requests = new();
-    private bool _isRequested;
+    private readonly Lock _readLock = new();
+    private Task<string?>? _pendingRead;
 
-    public Task<string> ReadLineAsync(CancellationToken token = default)
+    public Task<string?> ReadLineAsync(CancellationToken token = default)
     {
-        TaskCompletionSource<string> result = new();
-        token.Register(() => { result.TrySetResult(""); });
-        _requests.Enqueue(result);
-        if (!_isRequested)
+        if (token.IsCancellationRequested)
         {
-            _isRequested = true;
-            Task.Run(() =>
-            {
-                string? input = Console.ReadLine();
-                while (_requests.TryDequeue(out TaskCompletionSource<string>? src))
-                {
-                    Task.Run(() => src.TrySetResult(input ?? string.Empty));
-                }
-
-                _isRequested = false;
-            });
+            return Task.FromCanceled<string?>(token);
         }
 
-        return result.Task;
+        Task<string?> read;
+        lock (_readLock)
+        {
+            if (_pendingRead is not { IsCompleted: false })
+            {
+                _pendingRead = Task.Run(Console.ReadLine);
+            }
+            read = _pendingRead;
+        }
+
+        return read.WaitAsync(token);
     }
 }

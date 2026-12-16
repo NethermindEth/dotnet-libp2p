@@ -15,12 +15,14 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../samples/chat/Chat.csproj" />
     <ProjectReference Include="../Libp2p.Core.TestsBase/Libp2p.Core.TestsBase.csproj" />
   </ItemGroup>
 
   <ItemGroup>
     <!-- Exercise the real console and MAUI sample sources without a MAUI workload. -->
     <Compile Include="../../samples/chat/ChatProtocol.cs" Link="Samples/ChatProtocol.cs" />
+    <Compile Include="../../samples/chat/ConsoleReader.cs" Link="Samples/ConsoleReader.cs" />
     <Compile Include="../../samples/maui-chat/ChatProtocol.cs" Link="Samples/MauiChatProtocol.cs" />
   </ItemGroup>
 </Project>

@@ -44,6 +44,141 @@ public class ListenerLifetimeTests
         Assert.That(peer.ListenAddresses, Is.Empty);
     }
 
+    /// <summary>
+    /// A transport that can only name itself after it is bound -- a WSS listener waiting on its
+    /// certificate -- announces the bound address first so startup is not held on that wait, then
+    /// revises it. Startup must not wait again, and the stale address must not linger.
+    /// </summary>
+    [Test]
+    public async Task AListenerCanReviseTheAddressItPublished()
+    {
+        ControlledTransport transport = new();
+        await using LocalPeer peer = CreatePeer(transport);
+        Task start = peer.StartListenAsync([TestPeers.Multiaddr(1)]);
+        await transport.Entered.Task.WaitAsync(Deadline);
+        try
+        {
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+            await start.WaitAsync(Deadline);
+            Assert.That(peer.ListenAddresses, Is.EqualTo(new[] { TestPeers.Multiaddr(1) }));
+
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(2));
+
+            Assert.That(peer.ListenAddresses, Is.EqualTo(new[] { TestPeers.Multiaddr(2) }),
+                "the revised address did not replace the one already published");
+        }
+        finally
+        {
+            // The transport parks on Release, so a failed assertion would otherwise hang disposal
+            // instead of reporting.
+            transport.ForceStop.TrySetResult();
+            transport.Release.TrySetResult();
+        }
+    }
+
+    /// <summary>Republishing the same address is not a second entry.</summary>
+    [Test]
+    public async Task RepublishingTheSameAddressChangesNothing()
+    {
+        ControlledTransport transport = new();
+        await using LocalPeer peer = CreatePeer(transport);
+        Task start = peer.StartListenAsync([TestPeers.Multiaddr(1)]);
+        await transport.Entered.Task.WaitAsync(Deadline);
+        try
+        {
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+            await start.WaitAsync(Deadline);
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+
+            Assert.That(peer.ListenAddresses, Is.EqualTo(new[] { TestPeers.Multiaddr(1) }));
+        }
+        finally
+        {
+            transport.ForceStop.TrySetResult();
+            transport.Release.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Listeners bind concurrently, so one transport reading its siblings' addresses races their
+    /// publication. Copying an ObservableCollection sizes the destination from Count and then
+    /// copies, so an entry moving in between yields a torn copy -- a short array, or one holding a
+    /// null -- and the listener that was only trying to look goes down with it.
+    /// </summary>
+    /// <remarks>
+    /// Publication here goes through ListenerReady, which is the path a transport races. Mutating
+    /// ListenAddresses directly is outside what the snapshot can guard, since a lock only helps
+    /// where every writer takes it.
+    /// </remarks>
+    [Test]
+    public async Task SnapshottingListenAddressesDoesNotRacePublication()
+    {
+        ControlledTransport transport = new();
+        await using LocalPeer peer = CreatePeer(transport);
+        Task start = peer.StartListenAsync([TestPeers.Multiaddr(1)]);
+        await transport.Entered.Task.WaitAsync(Deadline);
+        using CancellationTokenSource reading = new();
+
+        Task reader = Task.Run(() =>
+        {
+            while (!reading.IsCancellationRequested)
+            {
+                foreach (Multiaddress address in peer.ListenAddressesSnapshot)
+                {
+                    // A torn copy shows up as a null entry here.
+                    _ = address.ToString();
+                }
+            }
+        });
+
+        try
+        {
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+            await start.WaitAsync(Deadline);
+
+            for (int round = 0; round < 5000; round++)
+            {
+                transport.Context!.ListenerReady(TestPeers.Multiaddr(round % 2 is 0 ? 2 : 3));
+            }
+
+            await reading.CancelAsync();
+            await reader.WaitAsync(Deadline);
+            Assert.That(reader.IsCompletedSuccessfully, Is.True, "a snapshot tore while addresses moved");
+        }
+        finally
+        {
+            await reading.CancelAsync();
+            transport.ForceStop.TrySetResult();
+            transport.Release.TrySetResult();
+        }
+    }
+
+
+    [Test]
+    public async Task AListenAddressSnapshotIsACopy()
+    {
+        ControlledTransport transport = new();
+        await using LocalPeer peer = CreatePeer(transport);
+        Task start = peer.StartListenAsync([TestPeers.Multiaddr(1)]);
+        await transport.Entered.Task.WaitAsync(Deadline);
+        try
+        {
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(1));
+            await start.WaitAsync(Deadline);
+
+            IReadOnlyList<Multiaddress> snapshot = peer.ListenAddressesSnapshot;
+            transport.Context!.ListenerReady(TestPeers.Multiaddr(2));
+
+            Assert.That(snapshot, Is.EqualTo(new[] { TestPeers.Multiaddr(1) }), "the snapshot moved");
+            Assert.That(peer.ListenAddressesSnapshot, Is.EqualTo(new[] { TestPeers.Multiaddr(2) }));
+        }
+        finally
+        {
+            transport.ForceStop.TrySetResult();
+            transport.Release.TrySetResult();
+        }
+    }
+
     [Test]
     public async Task CallerCancellationBeforeReadinessFinishesStartup()
     {

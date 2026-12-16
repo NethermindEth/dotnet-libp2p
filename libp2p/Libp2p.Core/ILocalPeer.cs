@@ -44,6 +44,17 @@ public interface ILocalPeer : IAsyncDisposable
 
     ObservableCollection<Multiaddress> ListenAddresses { get; }
 
+    /// <summary>Gets a point-in-time copy of <see cref="ListenAddresses"/>.</summary>
+    /// <remarks>
+    /// Read this, not <see cref="ListenAddresses"/>, from anywhere that is not the thread adding to
+    /// it. Listeners bind concurrently, so one transport reading its siblings' addresses races their
+    /// publication: copying an <see cref="ObservableCollection{T}"/> sizes the destination from
+    /// <c>Count</c> and then copies, and an entry added in between leaves the copy too small to
+    /// receive it. An implementation that publishes addresses from more than one thread overrides
+    /// this to copy under whatever lock guards that; the default suits one that does not.
+    /// </remarks>
+    IReadOnlyList<Multiaddress> ListenAddressesSnapshot => Array.AsReadOnly(ListenAddresses.ToArray());
+
     event Connected? OnConnected;
 }
 
