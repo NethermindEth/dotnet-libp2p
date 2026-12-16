@@ -25,10 +25,9 @@ public interface IAutoTlsReachabilityGate
     /// Called before each issuance or renewal attempt, never before serving a certificate already
     /// held. A valid cached certificate is published first, so a node that restarts inside its
     /// renewal window keeps serving it however this answers, and only the renewal waits.
-    /// A custom gate should return <c>false</c> while reachability is unknown. The manager
-    /// retries after <see cref="AutoTlsOptions.RetryDelay"/>.
-    /// Honor <paramref name="ct"/> so a pending check can end when the probe configuration changes
-    /// or the manager stops.
+    /// Honor <paramref name="ct"/> while waiting. The manager cancels a pending check on shutdown
+    /// or reconfiguration and waits for it to finish before checking the new addresses.
+    /// Returning <c>false</c> schedules a retry after <see cref="AutoTlsOptions.RetryDelay"/>.
     /// </remarks>
     ValueTask<bool> IsReachableAsync(IReadOnlyList<Multiaddress> announcedAddresses, CancellationToken ct);
 }

@@ -208,15 +208,17 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                 bool reachable = true;
                 if (_reachability is { } gate)
                 {
+                    // Finish the old probe before starting another on the same custom gate.
                     using CancellationTokenSource check = CancellationTokenSource.CreateLinkedTokenSource(ct);
                     Task<bool> pending = gate.IsReachableAsync(addresses, check.Token).AsTask();
-                    if (await Task.WhenAny(pending, changed) == changed)
+                    if (!pending.IsCompleted && await Task.WhenAny(pending, changed) == changed)
                     {
                         await check.CancelAsync();
                     }
 
                     try { reachable = await pending; }
-                    catch (OperationCanceledException) when (check.IsCancellationRequested && !ct.IsCancellationRequested)
+                    catch (OperationCanceledException) when (
+                        changed.IsCompleted && check.IsCancellationRequested && !ct.IsCancellationRequested)
                     {
                         continue;
                     }
