@@ -38,7 +38,22 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
     private CancellationTokenSource? _cts;
     private Task? _loop;
     private Identity? _identity;
-    private IReadOnlyList<Multiaddress>? _addresses;
+    private IReadOnlyList<Multiaddress> _manualAddresses = [];
+    private readonly List<Listener> _listeners = [];
+
+    private sealed class Listener(AutoTlsCertificateManager owner, ILocalPeer peer, Multiaddress[] addresses) : IDisposable
+    {
+        public ILocalPeer Peer { get; } = peer;
+        public Multiaddress[] Addresses { get; } = addresses;
+
+        public void Dispose()
+        {
+            lock (owner._configureLock)
+            {
+                if (owner._listeners.Remove(this)) owner.SignalChange();
+            }
+        }
+    }
 
     public AutoTlsCertificateManager(
         IOptions<AutoTlsOptions> options,
@@ -80,21 +95,33 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         ArgumentNullException.ThrowIfNull(identity);
         ArgumentNullException.ThrowIfNull(announcedAddresses);
 
-        _identity = identity;
-
-        // Keeping what another caller supplied: a listener with nothing to offer is reporting that it
-        // has no probe, not that the node has none.
-        if (announcedAddresses.Count > 0)
-        {
-            _addresses = announcedAddresses;
-        }
-
-        // Signalled, because the loop's waits are long: without this, addresses arriving a moment
-        // after the identity sat behind a full RetryDelay before issuance could start.
         lock (_configureLock)
         {
-            _configured.TrySetResult();
+            if (announcedAddresses.Count == 0 && _identity is not null) return;
+            _identity = identity;
+            _manualAddresses = announcedAddresses.ToArray();
+            SignalChange();
         }
+    }
+
+    /// <inheritdoc />
+    public IDisposable? RegisterListener(ILocalPeer peer, IReadOnlyList<Multiaddress> announcedAddresses)
+    {
+        if (announcedAddresses.Count == 0) return null;
+        Listener listener = new(this, peer, announcedAddresses.ToArray());
+        lock (_configureLock)
+        {
+            _identity ??= peer.Identity;
+            _listeners.Add(listener);
+            SignalChange();
+        }
+        return listener;
+    }
+
+    private void SignalChange()
+    {
+        _configured.TrySetResult();
+        _configured = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     public Task StartAsync(CancellationToken cancellationToken)
@@ -124,16 +151,28 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
         {
             try
             {
-                if (_identity is null)
+                // Capture the data and its change notification together. A replacement probe set
+                // must wake a pending reachability check even if the old endpoint never connects.
+                Identity? identity;
+                ILocalPeer? peer;
+                IReadOnlyList<Multiaddress> addresses;
+                Task changed;
+                lock (_configureLock)
                 {
-                    // Waits for Configure() to name the peer. Only the identity is needed to read
-                    // the store, so a node with nothing for the broker to dial still serves what it
-                    // has. No ceiling: nothing but Configure can supply an identity.
-                    await WaitForConfigureAsync(Timeout.InfiniteTimeSpan, ct);
+                    // The newest active listener takes precedence. Manual probes are the fallback.
+                    Listener? listener = _listeners.LastOrDefault();
+                    peer = listener?.Peer;
+                    identity = peer?.Identity ?? _identity;
+                    addresses = listener?.Addresses ?? _manualAddresses;
+                    changed = _configured.Task;
+                }
+
+                if (identity is null)
+                {
+                    await changed.WaitAsync(ct);
                     continue;
                 }
 
-                Identity identity = _identity;
                 string peerId = PeerIdEncoding.ToBase36CidString(identity.PeerId);
 
                 if (!cacheRead)
@@ -161,17 +200,40 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                     continue;
                 }
 
-                if (_addresses is not { Count: > 0 } addresses)
+                if (addresses.Count == 0)
                 {
-                    // Nothing for the broker to dial. Whatever the store held is already published;
-                    // only issuance waits. It waits on Configure rather than on the clock, because a
-                    // sibling listener publishing its address a moment later should start issuance
-                    // then, not a RetryDelay later.
-                    await WaitForConfigureAsync(_options.RetryDelay, ct);
+                    await changed.WaitAsync(ct);
                     continue;
                 }
 
-                if (_reachability is not null && !await _reachability.IsReachableAsync(addresses, ct))
+                bool reachable = true;
+                if (_reachability is { } gate)
+                {
+                    // Finish the old probe before starting another on the same custom gate.
+                    using CancellationTokenSource check = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    Task<bool> pending = gate.IsReachableAsync(addresses, check.Token).AsTask();
+                    if (!pending.IsCompleted && await Task.WhenAny(pending, changed) == changed)
+                    {
+                        await check.CancelAsync();
+                    }
+
+                    try { reachable = await pending; }
+                    catch (OperationCanceledException) when (
+                        changed.IsCompleted && check.IsCancellationRequested && !ct.IsCancellationRequested)
+                    {
+                        continue;
+                    }
+                }
+                else if (peer is not null)
+                {
+                    _logger?.LogInformation(
+                        "Checking for a public inbound session on an AutoTLS probe endpoint. "
+                        + "For mapped addresses register an IAutoTlsReachabilityGate.");
+                    reachable = await new InboundReachabilityGate(peer, changed, _logger).IsReachableAsync(addresses, ct);
+                }
+                ct.ThrowIfCancellationRequested();
+                if (changed.IsCompleted) continue;
+                if (!reachable)
                 {
                     // Issuing now would spend a rate-limit allowance on a broker probe that fails.
                     // Anything already published stays published; only the renewal waits.
@@ -225,39 +287,6 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
             }
 
             await Task.Delay(remaining > MaxTimerInterval ? MaxTimerInterval : remaining, _clock, ct);
-        }
-    }
-
-    /// <summary>Waits for the next <see cref="Configure"/> call, or for <paramref name="ceiling"/>.</summary>
-    /// <remarks>
-    /// The loop's waits are minutes long, and what it is waiting for arrives through
-    /// <see cref="Configure"/>: an identity, or an address a sibling listener has just published.
-    /// Sleeping the full interval would hold a healthy node's first issuance for no reason.
-    /// </remarks>
-    private async Task WaitForConfigureAsync(TimeSpan ceiling, CancellationToken ct)
-    {
-        Task observed;
-        lock (_configureLock)
-        {
-            observed = _configured.Task;
-        }
-
-        try
-        {
-            await observed.WaitAsync(ceiling, _clock, ct).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            return;
-        }
-
-        // Consumed, so the next wait blocks until Configure is called again rather than spinning.
-        lock (_configureLock)
-        {
-            if (ReferenceEquals(_configured.Task, observed))
-            {
-                _configured = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            }
         }
     }
 

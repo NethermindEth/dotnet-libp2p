@@ -16,9 +16,10 @@ unchanged. An address the forge will not serve, such as loopback or private spac
 published as the literal instead. A listener whose provider already holds a
 certificate publishes on binding.
 
-Because the broker dials this peer before it issues, a public TCP or QUIC listener
-should be running too; the WSS listener cannot answer that dial before it has the
-certificate the dial is for.
+The broker needs a public TCP or QUIC listener to dial before WSS has a certificate.
+By default, AutoTLS waits for an incoming public connection on that endpoint
+before placing an order. For port mappings or an external reachability check,
+see the [AutoTLS setup](../Libp2p.Protocols.AutoTls/README.md#when-issuance-starts).
 
 The AutoTLS hostname is only produced for a literal address the forge can name, so a
 wildcard bind such as `/ip4/0.0.0.0/tcp/443/wss` publishes the wildcard instead and

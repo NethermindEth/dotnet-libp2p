@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Specialized;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
@@ -205,59 +206,62 @@ public sealed class WebSocketProtocol(
                 endpoint);
         }
 
-        // Named first, and before anything that waits: the identity is what lets the provider find a
-        // certificate it already holds, and that one should be served now rather than after a probe
-        // search only issuance and renewal need. An empty list leaves another listener's probes be.
+        // The identity alone lets the manager serve a cached certificate immediately.
         certificateProvider!.Configure(identity, []);
+        Task<X509Certificate2> certificate = certificateProvider.Current is { } current
+            ? Task.FromResult(current)
+            : certificateProvider.WaitForCertificateAsync(token);
+        if (named is null)
+        {
+            onIssued(await certificate);
+            context.ListenerReady(endpoint);
+            return;
+        }
 
-        // So probe discovery, which polls, runs alongside the wait for a certificate instead of in
-        // front of it. A cached certificate is published as soon as it loads; a node with none waits
-        // for issuance, which this is what enables.
-        Task probing = named is null ? Task.CompletedTask : SupplyProbeAddressesAsync(context, options, identity, endpoint, token);
+        // Publishers hold the peer's listener lock. Only signal here. Read the latest snapshot
+        // and update the provider outside the callback, including when a sibling binds later.
+        ILocalPeer peer = context.Peer;
+        var changes = System.Threading.Channels.Channel.CreateBounded<bool>(1);
+        void OnChange(object? sender, NotifyCollectionChangedEventArgs args)
+            => changes.Writer.TryWrite(true);
 
+        IDisposable? registration = null;
+        Multiaddress[]? previous = null;
+        bool published = false;
+        peer.ListenAddresses.CollectionChanged += OnChange;
         try
         {
-            onIssued(certificateProvider.Current ?? await certificateProvider.WaitForCertificateAsync(token));
+            while (!token.IsCancellationRequested)
+            {
+                Multiaddress[] probes = SelectProbes(options.AnnouncedAddresses, peer.ListenAddressesSnapshot);
+                if (previous is null || !previous.SequenceEqual(probes))
+                {
+                    if (probes.Length == 0)
+                    {
+                        _logger?.LogWarning(
+                            "Waiting for a public TCP or QUIC listener for the AutoTLS broker to dial for {Endpoint}",
+                            endpoint);
+                    }
+                    registration?.Dispose();
+                    registration = certificateProvider.RegisterListener(peer, probes);
+                    previous = probes;
+                }
 
-            Multiaddress serves = named ?? endpoint;
-            _logger?.LogDebug("Publishing WebSocket listener {Endpoint} as {Announced}", listenAddr, serves);
-            context.ListenerReady(serves);
+                Task changed = changes.Reader.ReadAsync(token).AsTask();
+                if (!published && await Task.WhenAny(certificate, changed) == certificate)
+                {
+                    onIssued(await certificate);
+                    context.ListenerReady(named);
+                    published = true;
+                }
+                await changed;
+            }
         }
         finally
         {
-            await probing;
+            peer.ListenAddresses.CollectionChanged -= OnChange;
+            registration?.Dispose();
         }
-    }
-
-    /// <summary>Finds what the broker can dial and hands it to the provider, for issuance and renewal.</summary>
-    /// <remarks>
-    /// Separate from publishing because it polls: sibling listeners bind concurrently, so there is a
-    /// wait for one to appear, and a certificate already held must not sit behind it.
-    /// </remarks>
-    private async Task SupplyProbeAddressesAsync(
-        ITransportContext context,
-        AutoTlsOptions options,
-        Identity identity,
-        Multiaddress endpoint,
-        CancellationToken token)
-    {
-        IReadOnlyList<Multiaddress> probeAddresses =
-            await WaitForProbeAddressesAsync(context.Peer, options.AnnouncedAddresses, token);
-
-        if (probeAddresses.Count is 0)
-        {
-            _logger?.LogWarning(
-                "Not requesting an AutoTLS certificate for {Endpoint}: the broker dials this peer "
-                + "before it issues, and this peer offers no address it could dial that is already "
-                + "serving. Listen on a public TCP or QUIC address as well, or name one in "
-                + "AutoTlsOptions.AnnouncedAddresses.",
-                endpoint);
-        }
-
-        // Reported either way, so the end of discovery is a thing the provider sees rather than
-        // something a caller has to guess at from a clock. An empty list still leaves another
-        // listener's probes in place.
-        certificateProvider!.Configure(identity, probeAddresses);
     }
 
     /// <summary>The address carrying this peer's id, as every bound listen address carries it.</summary>
@@ -280,40 +284,6 @@ public sealed class WebSocketProtocol(
     /// </remarks>
     internal static Multiaddress? AnnouncedWssEndpoint(IReadOnlyList<Multiaddress>? announced) =>
         announced?.FirstOrDefault(address => address.Has<WebSocketSecure>());
-
-    /// <summary>The addresses the broker should dial to verify this peer before it issues.</summary>
-    /// <remarks>
-    /// Never this listener's own address. On a first issuance it holds no certificate, so a dial to
-    /// it cannot finish a handshake and the probe fails on the one address the peer was sure of.
-    /// What the broker needs is an endpoint already serving, which means a public TCP or QUIC
-    /// listener; a WebSocket address is excluded either because it is the address being certified or
-    /// because it is not one the broker is documented to dial.
-    /// <para>
-    /// Sibling listeners bind concurrently with this one, so a short wait covers this listener
-    /// simply getting there first. Startup gives every listener five seconds before cancelling it,
-    /// so an address still missing after twice that is not coming. Polled rather than observed: this
-    /// runs once per secure listener at startup, and the collection is small.
-    /// </para>
-    /// </remarks>
-    private async Task<Multiaddress[]> WaitForProbeAddressesAsync(
-        ILocalPeer peer,
-        IReadOnlyList<Multiaddress>? configured,
-        CancellationToken token)
-    {
-        for (int attempt = 0; attempt < 20; attempt++)
-        {
-            Multiaddress[] probes = SelectProbes(configured, peer.ListenAddressesSnapshot);
-            if (probes.Length > 0)
-            {
-                return probes;
-            }
-
-            _logger?.LogTrace("Waiting for an address the AutoTLS broker can dial");
-            await Task.Delay(TimeSpan.FromMilliseconds(500), token);
-        }
-
-        return [];
-    }
 
     /// <summary>The addresses to offer the broker, preferring what the node was configured with.</summary>
     /// <remarks>
