@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
+using System.Net.Quic;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Multiformats.Address;
@@ -37,11 +38,14 @@ internal sealed class AutoNatDialer(IProtocolStackSettings stack, ILoggerFactory
         Protocols = stack.Protocols?.ToDictionary(p => p.Key, p => p.Value.Where(c => c.Protocol is not ISessionListenerProtocol || c.Id == IdentifyProtocolId).ToArray()),
     };
 
-    public bool CanDial(Multiaddress addr) => stack.TopProtocols?.Any(p => ITransportProtocol.IsAddressMatch(p.Protocol, addr)) == true;
+    // QuicProtocol matches every QUIC address but can't dial without msquic: such an address goes to the next one or
+    // is refused, instead of being reported unreachable.
+    public bool CanDial(Multiaddress addr) => (!addr.Has<QUICv1>() || QuicListener.IsSupported) && stack.TopProtocols?.Any(p => ITransportProtocol.IsAddressMatch(p.Protocol, addr)) == true;
 
     public async Task<DialStatus> DialBackAsync(PeerId peer, Multiaddress addr, ulong nonce, CancellationToken token)
     {
-        await using LocalPeer dialer = new(new Identity(), null, DialerStack, loggerFactory: loggerFactory, timeProvider: timeProvider);
+        // No logger factory: it would keep a peer-<id> logger for every dialer for good.
+        await using LocalPeer dialer = new(new Identity(), null, DialerStack, timeProvider: timeProvider);
 
         ISession session;
         using (CancellationTokenSource timeout = new(DialTimeout, _timeProvider))

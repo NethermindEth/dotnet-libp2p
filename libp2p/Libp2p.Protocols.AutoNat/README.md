@@ -23,7 +23,8 @@ client's session. Requests are rate limited with `AutoNatV2ServerSettings`.
 
 The client tracks the peer's direct listen addresses that pass
 `IsPublicAddressCandidate`, or any direct IP with
-`AutoNatV2ClientSettings.AllowPrivateAddresses`. `ProbeAsync` asks one server to
+`AutoNatV2ClientSettings.AllowPrivateAddresses`. A wildcard bind (`0.0.0.0` or
+`::`) counts as each interface's address. `ProbeAsync` asks one server to
 dial back one of them and refuses dial data requests over 100 kB. Addresses the
 server has no result for go first; otherwise the addresses take turns. A dial
 back counts only if it carries the probe's nonce and, when the connection

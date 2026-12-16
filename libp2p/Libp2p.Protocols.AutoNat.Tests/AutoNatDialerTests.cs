@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Concurrent;
+using System.Net.Quic;
+using Microsoft.Extensions.Logging;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
@@ -43,12 +45,22 @@ public class AutoNatDialerTests
     }
 
     [Test]
-    public async Task DialThatHangsIsADialError_EachDialBackFromItsOwnPeer()
+    public void QuicAddressCanBeDialedOnlyWhereQuicIsSupported()
+    {
+        ProtocolRef quic = new(new QuicTransport());
+        AutoNatDialer dialer = new(new ProtocolStackSettings { TopProtocols = [quic], Protocols = new() { [quic] = [] } });
+
+        Assert.That(dialer.CanDial("/ip4/8.8.8.8/udp/4001/quic-v1"), Is.EqualTo(QuicListener.IsSupported));
+    }
+
+    [Test]
+    public async Task DialThatHangsIsADialError_EachDialBackFromItsOwnPeer_WithoutAPeerLogger()
     {
         ManualTimeProvider clock = new();
         StalledTransport transport = new();
         ProtocolRef top = new(transport);
-        AutoNatDialer dialer = new(new ProtocolStackSettings { TopProtocols = [top], Protocols = new() { [top] = [] } }, timeProvider: clock);
+        ILoggerFactory loggers = Substitute.For<ILoggerFactory>();
+        AutoNatDialer dialer = new(new ProtocolStackSettings { TopProtocols = [top], Protocols = new() { [top] = [] } }, loggers, clock);
 
         Task<DialStatus>[] dialBacks = [.. Enumerable.Range(0, 2).Select(_ => dialer.DialBackAsync(TestPeers.PeerId(2), "/ip4/8.8.8.8/tcp/4001", 1, CancellationToken.None))];
         for (int i = 0; i < 2; i++) Assert.That(await transport.Dialing.WaitAsync(TimeSpan.FromSeconds(10)), Is.True);
@@ -59,6 +71,8 @@ public class AutoNatDialerTests
             Assert.That(await Task.WhenAll(dialBacks).WaitAsync(TimeSpan.FromSeconds(10)), Is.All.EqualTo(DialStatus.EDialError));
             Assert.That(transport.Dials.Select(d => d.Addr.GetPeerId()), Is.All.EqualTo(TestPeers.PeerId(2)));
             Assert.That(transport.Dials.Select(d => d.Dialer).Distinct().Count(), Is.EqualTo(2));
+            // A logger factory keeps every category it creates, and each dialer would add its own peer-<id>.
+            loggers.DidNotReceive().CreateLogger(Arg.Is<string>(c => c.StartsWith("peer-")));
         }
     }
 
@@ -86,5 +100,16 @@ public class AutoNatDialerTests
             Dialing.Release();
             return Task.Delay(Timeout.Infinite, token);
         }
+    }
+
+    private sealed class QuicTransport : ITransportProtocol
+    {
+        public string Id => "quic";
+
+        public static Multiaddress[] GetDefaultAddresses(PeerId peerId) => [];
+        public static bool IsAddressMatch(Multiaddress addr) => addr.Has<QUICv1>();
+
+        public Task ListenAsync(ITransportContext context, Multiaddress listenAddr, CancellationToken token) => throw new NotSupportedException();
+        public Task DialAsync(ITransportContext context, Multiaddress remoteAddr, CancellationToken token) => throw new NotSupportedException();
     }
 }

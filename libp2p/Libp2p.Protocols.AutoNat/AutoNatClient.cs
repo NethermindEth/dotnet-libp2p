@@ -2,11 +2,15 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Specialized;
+using System.Net;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using Google.Protobuf;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Utils;
 using Nethermind.Libp2p.Protocols.AutoNat.Dto;
 using ResponseStatus = Nethermind.Libp2p.Protocols.AutoNat.Dto.DialResponse.Types.ResponseStatus;
 
@@ -30,6 +34,8 @@ public sealed class AutoNatClient : IDisposable
     private readonly Lock _lock = new();
     private readonly List<AddressReachability> _addresses = [];
     private readonly Dictionary<ulong, TaskCompletionSource<Multiaddress?>> _pending = [];
+    private long _snapshotVersion;
+    private long _appliedSnapshotVersion;
 
     public AutoNatClient(ILocalPeer peer, AutoNatV2ClientSettings? settings = null, TimeProvider? timeProvider = null)
     {
@@ -65,15 +71,15 @@ public sealed class AutoNatClient : IDisposable
     public async Task<AutoNatProbeResult?> ProbeAsync(ISession server, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(server);
+        // The interfaces behind a wildcard bind can change without any listen address changing.
+        Track();
         Multiaddress[] candidates;
         lock (_lock)
         {
             candidates = [.. _addresses.OrderBy(a => a.Results.Any(r => r.Server == server.RemotePeerId)).Take(MaxAddresses).Select(a => a.Address)];
             if (candidates.Length == 0) return null;
             // The server dials the first address it can, so the head goes last next time.
-            int head = _addresses.FindIndex(a => a.Address.Equals(candidates[0]));
-            _addresses.Add(_addresses[head]);
-            _addresses.RemoveAt(head);
+            MoveToEnd(candidates[0]);
         }
 
         ulong nonce = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(sizeof(ulong)));
@@ -89,6 +95,8 @@ public sealed class AutoNatClient : IDisposable
             if (response.Status != ResponseStatus.Ok) return null;
 
             Multiaddress addr = candidates[response.AddrIdx];
+            // So does the one it dialed: a head it can't dial would otherwise leave the rest in the same order.
+            lock (_lock) MoveToEnd(addr);
             Reachability reachability = response.DialStatus switch
             {
                 DialStatus.EDialError => Reachability.Private,
@@ -127,15 +135,29 @@ public sealed class AutoNatClient : IDisposable
         return result;
     }
 
+    // Under _lock.
+    private void MoveToEnd(Multiaddress address)
+    {
+        int i = _addresses.FindIndex(a => a.Address.Equals(address));
+        if (i < 0) return; // No longer a listen address.
+        _addresses.Add(_addresses[i]);
+        _addresses.RemoveAt(i);
+    }
+
     private void OnListenAddressesChanged(object? sender, NotifyCollectionChangedEventArgs e) => Track();
 
     // New candidates start Unknown; addresses no longer listened on are dropped with their results.
     private void Track()
     {
-        Multiaddress[] current = [.. _peer.ListenAddressesSnapshot.Where(IsCandidate)];
+        // The copy is taken outside _lock, because the peer raises changes under its own lock, so a newer copy can
+        // overtake it. Only the newest is applied.
+        long version = Interlocked.Increment(ref _snapshotVersion);
+        Multiaddress[] current = [.. ExpandWildcards(_peer.ListenAddressesSnapshot).Where(IsCandidate)];
         List<AddressReachability> forgotten = [];
         lock (_lock)
         {
+            if (version < _appliedSnapshotVersion) return;
+            _appliedSnapshotVersion = version;
             foreach (AddressReachability removed in _addresses.Where(a => !current.Contains(a.Address)).ToArray())
             {
                 _addresses.Remove(removed);
@@ -148,6 +170,41 @@ public sealed class AutoNatClient : IDisposable
             }
         }
         foreach (AddressReachability address in forgotten) ReachabilityChanged?.Invoke(address);
+    }
+
+    // A wildcard bind listens on every interface, so a server can dial each interface's address but never the wildcard.
+    private static IEnumerable<Multiaddress> ExpandWildcards(IEnumerable<Multiaddress> addresses)
+    {
+        IPAddress[]? interfaces = null;
+        foreach (Multiaddress addr in addresses)
+        {
+            if (addr.GetDirectIPAddress() is not { } ip || !(ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)))
+            {
+                yield return addr;
+                continue;
+            }
+
+            interfaces ??= InterfaceAddresses();
+            foreach (IPAddress local in interfaces.Where(a => a.AddressFamily == ip.AddressFamily))
+            {
+                Multiaddress expanded = addr.Clone();
+                expanded.Protocols[0] = ip.AddressFamily == AddressFamily.InterNetworkV6 ? new IP6(local) : new IP4(local);
+                yield return expanded;
+            }
+        }
+    }
+
+    // Track runs while the peer publishes a listen address, so it must not throw; the next probe tries again.
+    private static IPAddress[] InterfaceAddresses()
+    {
+        try
+        {
+            return [.. IpHelper.GetListenerAddresses()];
+        }
+        catch (NetworkInformationException)
+        {
+            return [];
+        }
     }
 
     // The same addresses a server would dial: a direct IP that is a public candidate, unless private ones are allowed.

@@ -3,7 +3,9 @@
 
 using System.Collections.ObjectModel;
 using System.Diagnostics;
+using System.Net;
 using Multiformats.Address;
+using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.TestsBase;
@@ -127,6 +129,24 @@ public class AutoNatClientTests
         Assert.That(result?.Reachability, Is.EqualTo(Reachability.Public));
     }
 
+    [TestCase(30_000ul)]
+    [TestCase(100_000ul)]
+    public async Task PaysExactlyTheDialDataAskedFor(ulong bytes)
+    {
+        (_, AutoNatClient client) = Client([PublicAddress]);
+        ulong paid = 0;
+
+        await client.ProbeAsync(new FakeServer(TestPeers.PeerId(2), async channel =>
+        {
+            await channel.ReadPrefixedProtobufAsync(Message.Parser);
+            await channel.WriteSizeAndProtobufAsync(new Message { DialDataRequest = new DialDataRequest { AddrIdx = 0, NumBytes = bytes } });
+            while (paid < bytes) paid += (ulong)(await channel.ReadPrefixedProtobufAsync(Message.Parser)).DialDataResponse.Data.Length;
+            await channel.WriteSizeAndProtobufAsync(new Message { DialResponse = new DialResponse { Status = ResponseStatus.EDialRefused } });
+        }));
+
+        Assert.That(paid, Is.EqualTo(bytes));
+    }
+
     [TestCase(0u, 100_001ul)]
     [TestCase(1u, 30_000ul)]
     public void RefusesDialDataItShouldNotPay(uint index, ulong bytes)
@@ -194,7 +214,7 @@ public class AutoNatClientTests
     public async Task ProbesOnlyDirectPublicListenAddresses_InTurn_WithoutPeerId()
     {
         (_, AutoNatClient client) = Client([
-            "/ip4/192.168.1.5/tcp/4001", "/ip4/0.0.0.0/tcp/4001", "/dns4/example.com/tcp/4001",
+            "/ip4/192.168.1.5/tcp/4001", "/dns4/example.com/tcp/4001",
             $"{OtherPublicAddress}/p2p/{TestPeers.PeerId(9)}/p2p-circuit", PublicAddress, OtherPublicAddress]);
         List<string[]> requests = [];
         FakeServer recording = new(TestPeers.PeerId(3), async channel =>
@@ -214,6 +234,20 @@ public class AutoNatClientTests
     }
 
     [Test]
+    public void WildcardListenAddressesAreProbedOnEachInterfaceAddress()
+    {
+        (_, AutoNatClient client) = Client(["/ip4/0.0.0.0/tcp/4001", "/ip4/0.0.0.0/udp/4001/quic-v1", "/ip6/::/tcp/4001"],
+            settings: new AutoNatV2ClientSettings { AllowPrivateAddresses = true });
+        Multiaddress[] tracked = [.. client.Addresses.Select(a => a.Address)];
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(tracked, Has.Member(Listen("/ip4/127.0.0.1/tcp/4001")).And.Member(Listen("/ip4/127.0.0.1/udp/4001/quic-v1")));
+            Assert.That(tracked.Select(a => a.GetDirectIPAddress()), Has.None.EqualTo(IPAddress.Any).And.None.EqualTo(IPAddress.IPv6Any));
+        }
+    }
+
+    [Test]
     public async Task ServerIsAskedFirstAboutAddressesItHasNoResultFor_ThenAddressesTakeTurns()
     {
         (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress, OtherPublicAddress]);
@@ -226,6 +260,18 @@ public class AutoNatClientTests
             Assert.That(dialed, Is.EqualTo(new[] { Listen(PublicAddress), Listen(OtherPublicAddress), Listen(OtherPublicAddress), Listen(PublicAddress), Listen(OtherPublicAddress), Listen(PublicAddress) }));
             Assert.That(client.Addresses.Select(a => a.Reachability), Is.All.EqualTo(Reachability.Public));
         }
+    }
+
+    [Test]
+    public async Task AddressesTheServerCanDialTakeTurns_PastOneItCannot()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client(["/ip4/8.8.8.8/udp/4001/quic-v1", PublicAddress, OtherPublicAddress]);
+        FakeServer tcpOnly = Server(2, peer, DialStatus.Ok, canDial: a => a.Has<TCP>());
+        List<Multiaddress?> dialed = [];
+
+        for (int i = 0; i < 4; i++) dialed.Add((await client.ProbeAsync(tcpOnly))?.Address);
+
+        Assert.That(dialed, Is.EqualTo(new[] { Listen(PublicAddress), Listen(OtherPublicAddress), Listen(PublicAddress), Listen(OtherPublicAddress) }));
     }
 
     [Test]
@@ -264,6 +310,30 @@ public class AutoNatClientTests
     }
 
     [Test]
+    public void AddressPublishedWhileTheClientCopiesListenAddressesIsKept()
+    {
+        ILocalPeer peer = Substitute.For<ILocalPeer, IPeerServices>();
+        ObservableCollection<Multiaddress> addresses = [];
+        peer.ListenAddresses.Returns(addresses);
+        bool published = false;
+        // A listener publishes its address right after the client's first copy.
+        peer.ListenAddressesSnapshot.Returns(_ =>
+        {
+            Multiaddress[] copy = [.. addresses];
+            if (!published)
+            {
+                published = true;
+                addresses.Add(Listen(PublicAddress));
+            }
+            return copy;
+        });
+
+        AutoNatClient client = new(peer);
+
+        Assert.That(client.Addresses.Select(a => a.Address), Is.EqualTo(new[] { Listen(PublicAddress) }));
+    }
+
+    [Test]
     public async Task ResultForAnAddressRemovedDuringTheProbeIsNotRecorded()
     {
         (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
@@ -290,13 +360,13 @@ public class AutoNatClientTests
 
     private static Multiaddress Listen(string addr) => $"{addr}/p2p/{Self}";
 
-    private static (ILocalPeer Peer, AutoNatClient Client) Client(string[] listen, TimeProvider? clock = null)
+    private static (ILocalPeer Peer, AutoNatClient Client) Client(string[] listen, TimeProvider? clock = null, AutoNatV2ClientSettings? settings = null)
     {
         ILocalPeer peer = Substitute.For<ILocalPeer, IPeerServices>();
         ObservableCollection<Multiaddress> addresses = new(listen.Select(Listen));
         peer.ListenAddresses.Returns(addresses);
         peer.ListenAddressesSnapshot.Returns(_ => [.. addresses]);
-        AutoNatClient client = new(peer, timeProvider: clock);
+        AutoNatClient client = new(peer, settings, clock);
         ((IPeerServices)peer).GetPeerService<AutoNatClient>().Returns(client);
         return (peer, client);
     }
@@ -312,7 +382,7 @@ public class AutoNatClientTests
     /// The real server, whose dial back reports <paramref name="status"/> after handing the nonce to the client's
     /// dial-back handler, unless the status is a dial error or <see cref="FakeServer.DialBack"/> is replaced.
     /// </summary>
-    private static FakeServer Server(int id, ILocalPeer client, DialStatus status, string observed = PublicAddress, AutoNatV2ServerSettings? settings = null)
+    private static FakeServer Server(int id, ILocalPeer client, DialStatus status, string observed = PublicAddress, AutoNatV2ServerSettings? settings = null, Func<Multiaddress, bool>? canDial = null)
     {
         IAutoNatDialBack dialBack = Substitute.For<IAutoNatDialBack>();
         AutoNatV2ServerProtocol server = new(dialBack, settings ?? new AutoNatV2ServerSettings { MaxDialDataDelay = TimeSpan.Zero });
@@ -322,7 +392,7 @@ public class AutoNatClientTests
         {
             DialBack = (nonce, addr) => DeliverAsync(client, nonce, addr),
         };
-        dialBack.CanDial(Arg.Any<Multiaddress>()).Returns(true);
+        dialBack.CanDial(Arg.Any<Multiaddress>()).Returns(call => canDial?.Invoke(call.Arg<Multiaddress>()) ?? true);
         dialBack.DialBackAsync(default!, default!, default, default).ReturnsForAnyArgs(async call =>
         {
             if (status != DialStatus.EDialError) await fake.DialBack(call.ArgAt<ulong>(2), call.ArgAt<Multiaddress>(1));

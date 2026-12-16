@@ -34,9 +34,11 @@ internal sealed class AutoNatV2ClientProtocol : ISessionProtocol<DialRequest, Di
                 throw new InvalidDataException($"Refusing {dataRequest.NumBytes} bytes of dial data for address {dataRequest.AddrIdx}");
             }
 
-            for (ulong sent = 0; sent < dataRequest.NumBytes; sent += (ulong)DialData.DialDataResponse.Data.Length)
+            ulong chunk = (ulong)DialData.DialDataResponse.Data.Length;
+            for (ulong sent = 0; sent < dataRequest.NumBytes; sent += chunk)
             {
-                await channel.WriteSizeAndProtobufAsync(DialData).ConfigureAwait(false);
+                ulong left = dataRequest.NumBytes - sent;
+                await channel.WriteSizeAndProtobufAsync(left >= chunk ? DialData : new Message { DialDataResponse = new DialDataResponse { Data = ByteString.CopyFrom(new byte[left]) } }).ConfigureAwait(false);
             }
 
             message = await channel.ReadPrefixedProtobufAsync(Message.Parser, MaxMessageSize, token).ConfigureAwait(false);
