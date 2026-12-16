@@ -205,15 +205,29 @@ public sealed class AutoTlsCertificateManager : IHostedService, ITlsCertificateP
                     continue;
                 }
 
-                IAutoTlsReachabilityGate? gate = _reachability;
-                if (gate is null && peer is not null)
+                bool reachable = true;
+                if (_reachability is { } gate)
+                {
+                    // Finish the old probe before starting another on the same custom gate.
+                    using CancellationTokenSource check = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    Task<bool> pending = gate.IsReachableAsync(addresses, check.Token).AsTask();
+                    if (!pending.IsCompleted && await Task.WhenAny(pending, changed) == changed)
+                    {
+                        await check.CancelAsync();
+                    }
+                    try { reachable = await pending; }
+                    catch (OperationCanceledException) when (changed.IsCompleted && !ct.IsCancellationRequested)
+                    {
+                        continue;
+                    }
+                }
+                else if (peer is not null)
                 {
                     _logger?.LogInformation(
                         "Checking for a public inbound session on an AutoTLS probe endpoint. "
                         + "For mapped addresses register an IAutoTlsReachabilityGate.");
-                    gate = new InboundReachabilityGate(peer, changed);
+                    reachable = await new InboundReachabilityGate(peer, changed).IsReachableAsync(addresses, ct);
                 }
-                bool reachable = gate is null || await gate.IsReachableAsync(addresses, ct);
                 ct.ThrowIfCancellationRequested();
                 if (changed.IsCompleted) continue;
                 if (!reachable)

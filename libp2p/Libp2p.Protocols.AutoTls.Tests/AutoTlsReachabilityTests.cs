@@ -178,6 +178,43 @@ public class AutoTlsReachabilityTests
         _ = peer.DidNotReceive().Sessions;
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ReplacingAListenerCancelsTheCustomGateAndChecksTheNewEndpoint(bool acceptOnCancellation)
+    {
+        Multiaddress oldEndpoint = "/ip4/1.1.1.1/tcp/4001";
+        Multiaddress replacement = "/ip4/1.1.1.1/tcp/4002";
+        WaitingGate gate = new(oldEndpoint, acceptOnCancellation);
+        // A frozen clock makes a retry delay distinguishable from an immediate recheck.
+        await using Harness harness = new(gate, new ManualTimeProvider());
+        ILocalPeer peer = Substitute.For<ILocalPeer>();
+        peer.Identity.Returns(TestPeers.Identity(3));
+        using IDisposable? original = harness.Manager.RegisterListener(peer, [oldEndpoint]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await gate.Started.Task.WaitAsync(Timeout);
+
+        using IDisposable? current = harness.Manager.RegisterListener(peer, [replacement]);
+        await gate.Cancelled.Task.WaitAsync(Timeout);
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+        Assert.That(gate.Addresses, Is.EqualTo(new[] { replacement }));
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { replacement }));
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1));
+    }
+
+    [Test]
+    public async Task StoppingCancelsThePendingCustomGateWithoutIssuing()
+    {
+        WaitingGate gate = new(Announced);
+        await using Harness harness = new(gate);
+        harness.Manager.Configure(TestPeers.Identity(3), [Announced]);
+        await harness.Manager.StartAsync(CancellationToken.None);
+        await gate.Started.Task.WaitAsync(Timeout);
+
+        await harness.Manager.StopAsync(CancellationToken.None).WaitAsync(Timeout);
+        Assert.That(gate.Cancelled.Task.IsCompletedSuccessfully, Is.True);
+        Assert.That(harness.Acme.Attempts, Is.Zero);
+    }
+
     private static ISession Session(Multiaddress local)
     {
         ISession session = Substitute.For<ISession>();
@@ -501,6 +538,30 @@ public class AutoTlsReachabilityTests
 
         await harness.Manager.StopAsync(CancellationToken.None).WaitAsync(Timeout);
         Assert.That(harness.Acme.Attempts, Is.Zero);
+    }
+
+    private sealed class WaitingGate(Multiaddress endpoint, bool acceptOnCancellation = false) : IAutoTlsReachabilityGate
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Cancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public IReadOnlyList<Multiaddress>? Addresses { get; private set; }
+
+        public async ValueTask<bool> IsReachableAsync(IReadOnlyList<Multiaddress> announcedAddresses, CancellationToken ct)
+        {
+            Addresses = announcedAddresses;
+            if (!announcedAddresses.Contains(endpoint)) return true;
+            Started.TrySetResult();
+            try
+            {
+                await Task.Delay(System.Threading.Timeout.Infinite, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                Cancelled.TrySetResult();
+                if (!acceptOnCancellation) throw;
+            }
+            return true;
+        }
     }
 
     private sealed class GateStub(bool reachable) : IAutoTlsReachabilityGate
