@@ -4,6 +4,7 @@
 using Google.Protobuf;
 using Google.Protobuf.Collections;
 using Google.Protobuf.WellKnownTypes;
+using Microsoft.Extensions.DependencyInjection;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p;
@@ -24,15 +25,38 @@ namespace Libp2p.E2eTests;
 /// </summary>
 public class RelayE2eTestSetup(params int[] peersWithoutCircuitListener) : E2eTestSetup
 {
+    /// <summary>Clock of the peers added next, or null for the system clock.</summary>
+    public TimeProvider? Clock { get; set; }
+
+    /// <summary>Stop handler of the peers added next in place of relay support, or null for relay support.</summary>
+    public StallingStopProtocol? StopHandler { get; set; }
+
     protected override IPeerFactoryBuilder ConfigureLibp2p(ILibp2pPeerFactoryBuilder builder)
     {
         // Reuse the base stack (Identify, RequestResponse sample, etc.) and enable relay support.
-        return base.ConfigureLibp2p(builder.WithRelay());
+        return StopHandler is null ? base.ConfigureLibp2p(builder.WithRelay()) : base.ConfigureLibp2p(builder).AddProtocol(StopHandler);
     }
+
+    protected override IServiceCollection ConfigureServices(IServiceCollection col)
+        => Clock is null ? base.ConfigureServices(col) : base.ConfigureServices(col).AddSingleton<TimeProvider>(Clock);
 
     protected override Multiaddress[] GetListenAddresses(int index) => peersWithoutCircuitListener.Contains(index)
         ? [Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")]
         : [Multiaddress.Decode("/ip4/127.0.0.1/tcp/0"), Multiaddress.Decode("/p2p-circuit")];
+}
+
+/// <summary>Accepts stop streams and never answers them.</summary>
+public class StallingStopProtocol : ISessionListenerProtocol
+{
+    public TaskCompletionSource Received { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public string Id => "/libp2p/circuit/relay/0.2.0/stop";
+
+    public async Task ListenAsync(IChannel downChannel, ISessionContext context)
+    {
+        Received.TrySetResult();
+        await Task.Delay(Timeout.Infinite, context.Token);
+    }
 }
 
 [TestFixture]
@@ -141,6 +165,32 @@ public class RelayE2eTests
         PeerConnectionException? failure = Assert.ThrowsAsync<PeerConnectionException>(
             async () => await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10)));
 
+        Assert.That(failure!.InnerException, Is.TypeOf<CircuitRelayException>());
+        Assert.That(((CircuitRelayException)failure.InnerException!).Status, Is.EqualTo(Status.ConnectionFailed));
+    }
+
+    [Test]
+    public async Task CircuitAddress_TargetNeverAnswersStop_FailsAfterHandshakeTimeout()
+    {
+        await using RelayE2eTestSetup test = new(2);
+        ManualTimeProvider relayClock = new();
+        StallingStopProtocol stop = new();
+        test.Clock = relayClock;
+        await test.AddPeersAsync(1);
+        test.Clock = null;
+        await test.AddPeersAsync(1);
+        test.StopHandler = stop;
+        await test.AddPeersAsync(1);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        ISession reservation = await target.DialAsync(relay.ListenAddresses.First());
+        HopMessage reserved = await reservation.DialAsync(new RelayHopProtocol(new RelayReservationStore()), new HopMessage { Type = HopMessage.Types.Type.Reserve });
+        Assert.That(reserved.Status, Is.EqualTo(Status.Ok));
+
+        Task<ISession> dial = initiator.DialAsync(CircuitAddress(relay, target));
+        await stop.Received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        relayClock.Advance(RelayHopProtocol.StopHandshakeTimeout);
+
+        PeerConnectionException? failure = Assert.ThrowsAsync<PeerConnectionException>(async () => await dial.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.That(failure!.InnerException, Is.TypeOf<CircuitRelayException>());
         Assert.That(((CircuitRelayException)failure.InnerException!).Status, Is.EqualTo(Status.ConnectionFailed));
     }

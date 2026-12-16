@@ -17,6 +17,8 @@ namespace Nethermind.Libp2p.Protocols;
 public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
 {
     internal const string ProtocolId = "/libp2p/circuit/relay/0.2.0/hop";
+    /// <summary>How long the target has to answer a stop CONNECT; go-libp2p's relay uses the same one minute.</summary>
+    internal static readonly TimeSpan StopHandshakeTimeout = TimeSpan.FromMinutes(1);
     private static readonly MessageParser<HopMessage> Parser = HopMessage.Parser;
     private readonly IRelayReservationStore _reservationStore;
     private readonly ILogger<RelayHopProtocol>? _logger;
@@ -171,8 +173,9 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
         {
             try
             {
+                using CancellationTokenSource handshake = new(StopHandshakeTimeout, context.Clock);
                 await downChannel.WriteSizeAndProtobufAsync(request).ConfigureAwait(false);
-                StopMessage response = await downChannel.ReadPrefixedProtobufAsync(StopMessage.Parser).ConfigureAwait(false);
+                StopMessage response = await downChannel.ReadPrefixedProtobufAsync(StopMessage.Parser, handshake.Token).ConfigureAwait(false);
                 _response.TrySetResult(response.Status);
                 if (response.Status != Status.Ok) return;
             }
