@@ -124,12 +124,11 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
         var connectStop = new StopMessage
         {
             Type = StopMessage.Types.Type.Connect,
-            Peer = new Peer { Id = ByteString.CopyFrom(initiatorPeerId.Bytes) },
-            Limit = request.Limit
+            Peer = new Peer { Id = ByteString.CopyFrom(initiatorPeerId.Bytes) }
         };
 
         // The hop stream stays open for the whole circuit: the stop dial confirms it and relays its bytes.
-        StopConnect stop = new(connectStop, channel, request.Limit);
+        StopConnect stop = new(connectStop, channel);
         Task circuit = entry.SessionContext.DialAsync(stop, context.UpgradeOptions?.CancellationToken ?? context.Token);
         await Task.WhenAny(stop.Response, circuit).ConfigureAwait(false);
         Status status = stop.Response.IsCompleted ? stop.Response.Result : Status.ConnectionFailed;
@@ -157,7 +156,7 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
     /// Sends a stop CONNECT to the target. When the target accepts, confirms the circuit on the hop stream
     /// and relays bytes between the two streams until the circuit ends.
     /// </summary>
-    private sealed class StopConnect(StopMessage request, IChannel hopChannel, Limit? limit) : ISessionProtocol
+    private sealed class StopConnect(StopMessage request, IChannel hopChannel) : ISessionProtocol
     {
         private readonly TaskCompletionSource<Status> _response = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -182,7 +181,7 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
                 _response.TrySetResult(Status.ConnectionFailed);
             }
 
-            await SendHopStatusAsync(hopChannel, Status.Ok, limit).ConfigureAwait(false);
+            await SendHopStatusAsync(hopChannel, Status.Ok).ConfigureAwait(false);
             await BridgeAsync(hopChannel, downChannel).ConfigureAwait(false);
         }
     }
@@ -216,13 +215,12 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
         await to.WriteEofAsync().ConfigureAwait(false);
     }
 
-    private static async Task SendHopStatusAsync(IChannel channel, Status status, Limit? limit = null)
+    private static async Task SendHopStatusAsync(IChannel channel, Status status)
     {
         var msg = new HopMessage
         {
             Type = HopMessage.Types.Type.Status,
-            Status = status,
-            Limit = limit
+            Status = status
         };
         await channel.WriteSizeAndProtobufAsync(msg).ConfigureAwait(false);
     }

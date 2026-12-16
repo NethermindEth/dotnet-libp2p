@@ -169,6 +169,18 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         return false;
     }
 
+    /// <summary>The remote's address as this peer sees it.</summary>
+    /// <remarks>
+    /// Over a relayed connection that is the circuit through the relay, without the remote's peer id, as
+    /// go-libp2p sends it, and go-libp2p receivers ignore observations that contain <c>/p2p-circuit</c>.
+    /// The relay's own endpoint would otherwise look like the remote's public address.
+    /// </remarks>
+    private static Multiaddress GetObservedAddress(Multiaddress remoteAddress)
+    {
+        int circuit = remoteAddress.Protocols.FindLastIndex(p => p is P2PCircuit);
+        return circuit < 0 ? remoteAddress.GetEndpointPart() : new Multiaddress().Add(remoteAddress.Protocols.Take(circuit + 1).ToArray());
+    }
+
     protected async Task SendIdentity(IChannel channel, ISessionContext context, ulong idVersion = 1)
     {
         ArgumentNullException.ThrowIfNull(context.State.RemoteAddress);
@@ -183,7 +195,7 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
             AgentVersion = _settings.AgentVersion,
             PublicKey = context.Peer.Identity.PublicKey.ToByteString(),
             ListenAddrs = { },
-            ObservedAddr = ByteString.CopyFrom(context.State.RemoteAddress.GetEndpointPart().ToBytes()),
+            ObservedAddr = ByteString.CopyFrom(GetObservedAddress(context.State.RemoteAddress).ToBytes()),
             Protocols = { _protocolStackSettings.Protocols.Keys.Where(r => r.IsExposed && r.Protocol is ISessionListenerProtocol).Select(r => r.Id).Distinct() },
             SignedPeerRecord = SigningHelper.CreateSignedEnvelope(context.Peer.Identity, advertisedAddresses, idVersion),
         };

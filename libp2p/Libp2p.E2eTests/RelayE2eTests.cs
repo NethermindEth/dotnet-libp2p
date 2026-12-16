@@ -160,6 +160,20 @@ public class RelayE2eTests
         Assert.That(response.Status, Is.EqualTo(Status.PermissionDenied));
     }
 
+    [Test]
+    public async Task RelayedConnection_IdentifyObservesTheCircuitNotTheRelayEndpoint()
+    {
+        await using RelayE2eTestSetup test = new();
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await ReserveAsync(target, relay);
+        ISession session = await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        IdentifyResult identify = await session.DialAsync<IdentifyProtocol, IdentifyResult>().WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(Multiaddress.Decode(identify.ObservedAddress!.ToByteArray()).ToString(), Is.EqualTo($"{relay.ListenAddresses.First()}/p2p-circuit"));
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public async Task RelayedConnection_ClosesOnBothEndsWhenOneEndLeavesRelay(bool initiatorLeaves)
