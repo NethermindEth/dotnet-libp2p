@@ -26,9 +26,11 @@ internal sealed class AutoNatV2ClientProtocol : ISessionProtocol<DialRequest, Di
         await channel.WriteSizeAndProtobufAsync(new Message { DialRequest = request }).ConfigureAwait(false);
         Message message = await channel.ReadPrefixedProtobufAsync(Message.Parser, MaxMessageSize, token).ConfigureAwait(false);
 
+        uint? paidFor = null;
         if (message.MsgCase == Message.MsgOneofCase.DialDataRequest)
         {
             DialDataRequest dataRequest = message.DialDataRequest;
+            paidFor = dataRequest.AddrIdx;
             if (dataRequest.AddrIdx >= request.Addrs.Count || dataRequest.NumBytes > MaxDialDataBytes)
             {
                 throw new InvalidDataException($"Refusing {dataRequest.NumBytes} bytes of dial data for address {dataRequest.AddrIdx}");
@@ -52,6 +54,12 @@ internal sealed class AutoNatV2ClientProtocol : ISessionProtocol<DialRequest, Di
         if (message.DialResponse.Status == ResponseStatus.Ok && message.DialResponse.AddrIdx >= request.Addrs.Count)
         {
             throw new InvalidDataException($"Dial response for address {message.DialResponse.AddrIdx} of {request.Addrs.Count}");
+        }
+
+        // The server dials the address it asked dial data for.
+        if (message.DialResponse.Status == ResponseStatus.Ok && paidFor is { } index && message.DialResponse.AddrIdx != index)
+        {
+            throw new InvalidDataException($"Dial response for address {message.DialResponse.AddrIdx} after dial data for address {index}");
         }
 
         return message.DialResponse;

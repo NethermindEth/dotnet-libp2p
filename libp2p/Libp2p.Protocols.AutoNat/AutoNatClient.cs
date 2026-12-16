@@ -10,6 +10,7 @@ using Google.Protobuf;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.Utils;
 using Nethermind.Libp2p.Protocols.AutoNat.Dto;
 using ResponseStatus = Nethermind.Libp2p.Protocols.AutoNat.Dto.DialResponse.Types.ResponseStatus;
@@ -26,16 +27,19 @@ public sealed class AutoNatClient : IDisposable
     // Limits follow the go-libp2p AutoNAT v2 client.
     private const int MaxAddresses = 10;
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(15);
+    // Servers each address remembers being asked by; a forgotten one sees the address as new.
+    private const int AskedServers = 16;
 
     private readonly ILocalPeer _peer;
     private readonly AutoNatV2ClientSettings _settings;
     private readonly TimeProvider _timeProvider;
     private readonly AutoNatV2ClientProtocol _protocol = new();
     private readonly Lock _lock = new();
-    private readonly List<AddressReachability> _addresses = [];
+    private readonly List<Candidate> _addresses = [];
     private readonly Dictionary<ulong, TaskCompletionSource<Multiaddress?>> _pending = [];
     private long _snapshotVersion;
     private long _appliedSnapshotVersion;
+    private long _requests;
 
     public AutoNatClient(ILocalPeer peer, AutoNatV2ClientSettings? settings = null, TimeProvider? timeProvider = null)
     {
@@ -58,13 +62,14 @@ public sealed class AutoNatClient : IDisposable
     {
         get
         {
-            lock (_lock) return [.. _addresses];
+            lock (_lock) return [.. _addresses.Select(a => a.State)];
         }
     }
 
     /// <summary>
-    /// Asks <paramref name="server"/> to dial back one of the tracked addresses and records the answer. Addresses the
-    /// server has no result for go first; otherwise the addresses take turns.
+    /// Asks <paramref name="server"/> to dial back one of the tracked addresses and records the answer. The server is
+    /// asked first about addresses it hasn't been asked about, then about those it was asked about longest ago, so it
+    /// takes turns over the addresses it can dial.
     /// </summary>
     /// <returns>The server's answer, or null if there is no address to probe or the answer doesn't check out: the server didn't dial, or the dial back it reported didn't bring this probe's nonce over a matching transport.</returns>
     /// <exception cref="InvalidDataException">The server broke the protocol.</exception>
@@ -73,13 +78,17 @@ public sealed class AutoNatClient : IDisposable
         ArgumentNullException.ThrowIfNull(server);
         // The interfaces behind a wildcard bind can change without any listen address changing.
         Track();
-        Multiaddress[] candidates;
+        PeerId serverId = server.RemotePeerId;
+        Candidate[] candidates;
+        long turn;
         lock (_lock)
         {
-            candidates = [.. _addresses.OrderBy(a => a.Results.Any(r => r.Server == server.RemotePeerId)).Take(MaxAddresses).Select(a => a.Address)];
+            // Ties go to the address any server was asked about longest ago.
+            candidates = [.. _addresses.OrderBy(a => a.AskedAt(serverId)).ThenBy(a => a.LastAsked).Take(MaxAddresses)];
             if (candidates.Length == 0) return null;
-            // The server dials the first address it can, so the head goes last next time.
-            MoveToEnd(candidates[0]);
+            turn = ++_requests;
+            // The server tries the first address first, so it counts as asked even if no answer comes.
+            candidates[0].Ask(serverId, turn);
         }
 
         ulong nonce = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(sizeof(ulong)));
@@ -90,21 +99,36 @@ public sealed class AutoNatClient : IDisposable
             using CancellationTokenSource timeout = new(ProbeTimeout, _timeProvider);
             using CancellationTokenSource probe = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, token);
             // Sent without the /p2p suffix, like go-libp2p.
-            DialRequest request = new() { Nonce = nonce, Addrs = { candidates.Select(a => ByteString.CopyFrom(new Multiaddress { Protocols = [.. a.Protocols.Where(p => p is not P2P)] }.ToBytes())) } };
-            DialResponse response = await server.DialAsync(_protocol, request, probe.Token).ConfigureAwait(false);
-            if (response.Status != ResponseStatus.Ok) return null;
+            DialRequest request = new() { Nonce = nonce, Addrs = { candidates.Select(a => ByteString.CopyFrom(new Multiaddress { Protocols = [.. a.Address.Protocols.Where(p => p is not P2P)] }.ToBytes())) } };
+            DialResponse response;
+            try
+            {
+                response = await server.DialAsync(_protocol, request, probe.Token).ConfigureAwait(false);
+            }
+            catch (ChannelClosedException e) when (probe.IsCancellationRequested)
+            {
+                // A read cut short by the timeout or the caller can surface as a closed channel.
+                throw new OperationCanceledException(e.Message, e, probe.Token);
+            }
 
-            Multiaddress addr = candidates[response.AddrIdx];
-            // So does the one it dialed: a head it can't dial would otherwise leave the rest in the same order.
-            lock (_lock) MoveToEnd(addr);
+            if (response.Status != ResponseStatus.Ok)
+            {
+                // A refusal passes over every address.
+                if (response.Status == ResponseStatus.EDialRefused) Ask(candidates, serverId, turn);
+                return null;
+            }
+
+            // The server dials the first address it can, so it passed over the ones before.
+            Ask(candidates[..((int)response.AddrIdx + 1)], serverId, turn);
+            Candidate dialed = candidates[response.AddrIdx];
             Reachability reachability = response.DialStatus switch
             {
                 DialStatus.EDialError => Reachability.Private,
                 // Only our nonce proves a dial back.
-                DialStatus.Ok or DialStatus.EDialBackError when dialBack.Task.IsCompletedSuccessfully && SameTransport(dialBack.Task.Result, addr) => Reachability.Public,
+                DialStatus.Ok or DialStatus.EDialBackError when dialBack.Task.IsCompletedSuccessfully && SameTransport(dialBack.Task.Result, dialed.Address) => Reachability.Public,
                 _ => Reachability.Unknown,
             };
-            return reachability == Reachability.Unknown ? null : Record(new AutoNatProbeResult(addr, server.RemotePeerId, reachability));
+            return reachability == Reachability.Unknown ? null : Record(dialed, new AutoNatProbeResult(dialed.Address, serverId, reachability));
         }
         finally
         {
@@ -120,28 +144,27 @@ public sealed class AutoNatClient : IDisposable
 
     public void Dispose() => _peer.ListenAddresses.CollectionChanged -= OnListenAddressesChanged;
 
-    private AutoNatProbeResult Record(AutoNatProbeResult result)
+    private AutoNatProbeResult Record(Candidate candidate, AutoNatProbeResult result)
     {
         AddressReachability? changed = null;
         lock (_lock)
         {
-            int i = _addresses.FindIndex(a => a.Address.Equals(result.Address));
-            if (i < 0) return result; // No longer a listen address.
-            AddressReachability previous = _addresses[i];
-            _addresses[i] = previous.Add(result);
-            if (_addresses[i].Reachability != previous.Reachability) changed = _addresses[i];
+            // Removed during the probe, even if listened on again since.
+            if (!_addresses.Contains(candidate)) return result;
+            AddressReachability previous = candidate.State;
+            candidate.State = previous.Add(result);
+            if (candidate.State.Reachability != previous.Reachability) changed = candidate.State;
         }
         if (changed is not null) ReachabilityChanged?.Invoke(changed);
         return result;
     }
 
-    // Under _lock.
-    private void MoveToEnd(Multiaddress address)
+    private void Ask(IEnumerable<Candidate> candidates, PeerId server, long turn)
     {
-        int i = _addresses.FindIndex(a => a.Address.Equals(address));
-        if (i < 0) return; // No longer a listen address.
-        _addresses.Add(_addresses[i]);
-        _addresses.RemoveAt(i);
+        lock (_lock)
+        {
+            foreach (Candidate candidate in candidates) candidate.Ask(server, turn);
+        }
     }
 
     private void OnListenAddressesChanged(object? sender, NotifyCollectionChangedEventArgs e) => Track();
@@ -158,15 +181,15 @@ public sealed class AutoNatClient : IDisposable
         {
             if (version < _appliedSnapshotVersion) return;
             _appliedSnapshotVersion = version;
-            foreach (AddressReachability removed in _addresses.Where(a => !current.Contains(a.Address)).ToArray())
+            foreach (Candidate removed in _addresses.Where(a => !current.Contains(a.Address)).ToArray())
             {
                 _addresses.Remove(removed);
-                if (removed.Reachability != Reachability.Unknown) forgotten.Add(removed with { Reachability = Reachability.Unknown, Results = [] });
+                if (removed.State.Reachability != Reachability.Unknown) forgotten.Add(removed.State with { Reachability = Reachability.Unknown, Results = [] });
             }
 
             foreach (Multiaddress added in current.Where(a => !_addresses.Exists(s => s.Address.Equals(a))))
             {
-                _addresses.Add(new AddressReachability(added, Reachability.Unknown, []));
+                _addresses.Add(new Candidate(added));
             }
         }
         foreach (AddressReachability address in forgotten) ReachabilityChanged?.Invoke(address);
@@ -210,7 +233,32 @@ public sealed class AutoNatClient : IDisposable
     // The same addresses a server would dial: a direct IP that is a public candidate, unless private ones are allowed.
     private bool IsCandidate(Multiaddress addr) => addr.GetDirectIPAddress() is { } ip && (_settings.AllowPrivateAddresses || ip.IsPublicAddressCandidate());
 
-    // The spec lets the client check that the dial back used the reported address's transport. Only TCP is told
-    // apart from the rest: QUIC connections don't record their local address.
-    private static bool SameTransport(Multiaddress? local, Multiaddress dialed) => local is null || local.Has<TCP>() == dialed.Has<TCP>();
+    // The spec lets the client check that the dial back used the reported address's transport. The protocols after the
+    // IP are compared, so address and port translation still pass; a connection that doesn't record its local address
+    // passes too.
+    private static bool SameTransport(Multiaddress? local, Multiaddress dialed) => local is null || Transport(local).SequenceEqual(Transport(dialed));
+
+    // Without /p2p and /certhash, like go-libp2p, and /webrtc-direct, as the WebRTC transport records only the UDP endpoint.
+    private static IEnumerable<string> Transport(Multiaddress addr) =>
+        addr.Protocols.Skip(1).Select(p => p.Name).Where(name => name is not ("p2p" or "certhash" or "webrtc-direct"));
+
+    // One registration of a listen address: listening on it again starts a new one.
+    private sealed class Candidate(Multiaddress address)
+    {
+        // The request number of the last request that asked each recent server about the address.
+        private readonly Dictionary<PeerId, long> _asked = [];
+
+        public Multiaddress Address => address;
+        public AddressReachability State { get; set; } = new(address, Reachability.Unknown, []);
+        public long LastAsked { get; private set; }
+
+        public long AskedAt(PeerId server) => _asked.GetValueOrDefault(server);
+
+        public void Ask(PeerId server, long turn)
+        {
+            _asked[server] = Math.Max(AskedAt(server), turn);
+            LastAsked = Math.Max(LastAsked, turn);
+            if (_asked.Count > AskedServers) _asked.Remove(_asked.MinBy(a => a.Value).Key);
+        }
+    }
 }

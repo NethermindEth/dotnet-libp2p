@@ -25,11 +25,18 @@ The client tracks the peer's direct listen addresses that pass
 `IsPublicAddressCandidate`, or any direct IP with
 `AutoNatV2ClientSettings.AllowPrivateAddresses`. A wildcard bind (`0.0.0.0` or
 `::`) counts as each interface's address. `ProbeAsync` asks one server to
-dial back one of them and refuses dial data requests over 100 kB. Addresses the
-server has no result for go first; otherwise the addresses take turns. A dial
+dial back one of them and refuses dial data requests over 100 kB. Each server is
+asked first about the addresses it hasn't been asked about, then about those it
+was asked about longest ago, so it takes turns over the ones it can dial. A dial
 back counts only if it carries the probe's nonce and, when the connection
-records its local address, comes over TCP exactly when the reported address is
-a TCP one. An address becomes `Public`
+records its local address, comes over the reported address's transport. An
+address becomes `Public`
 or `Private` once the latest results of its last five servers lead one way by
 two. When it stops being a listen address, it is dropped and
 `ReachabilityChanged` reports it `Unknown`.
+
+go-libp2p dials back from a host without Identify. So that its nonce still
+arrives, `WithAutoNat()` registers an `IdentifyRefusalGrace` of five seconds: an
+inbound session whose remote refuses Identify stays open that long, or until
+the remote closes it, but never counts as connected. Register an
+`IdentifyRefusalGrace` singleton to change it.

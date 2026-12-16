@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Net.Quic;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using Microsoft.Extensions.Logging;
 using Multiformats.Address;
@@ -38,9 +39,28 @@ internal sealed class AutoNatDialer(IProtocolStackSettings stack, ILoggerFactory
         Protocols = stack.Protocols?.ToDictionary(p => p.Key, p => p.Value.Where(c => c.Protocol is not ISessionListenerProtocol || c.Id == IdentifyProtocolId).ToArray()),
     };
 
-    // QuicProtocol matches every QUIC address but can't dial without msquic: such an address goes to the next one or
-    // is refused, instead of being reported unreachable.
-    public bool CanDial(Multiaddress addr) => (!addr.Has<QUICv1>() || QuicListener.IsSupported) && stack.TopProtocols?.Any(p => ITransportProtocol.IsAddressMatch(p.Protocol, addr)) == true;
+    // QuicProtocol matches every QUIC address but can't dial without msquic, and a host can't dial an IP family its
+    // runtime lacks, or IPv6 without an IPv6 route: such an address goes to the next one or is refused, instead of being
+    // reported unreachable.
+    public bool CanDial(Multiaddress addr) => (!addr.Has<QUICv1>() || QuicListener.IsSupported) && CanReach(addr) && stack.TopProtocols?.Any(p => ITransportProtocol.IsAddressMatch(p.Protocol, addr)) == true;
+
+    private static bool CanReach(Multiaddress addr)
+    {
+        if (addr.GetDirectIPAddress() is not { } ip) return true;
+        if (ip.AddressFamily != AddressFamily.InterNetworkV6) return Socket.OSSupportsIPv4;
+        if (!Socket.OSSupportsIPv6) return false;
+        // An IPv4-only host usually still has the IPv6 stack. Connecting a UDP socket sends nothing, but fails without a route.
+        try
+        {
+            using UdpClient probe = new(AddressFamily.InterNetworkV6);
+            probe.Connect(ip, 9);
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
+    }
 
     public async Task<DialStatus> DialBackAsync(PeerId peer, Multiaddress addr, ulong nonce, CancellationToken token)
     {

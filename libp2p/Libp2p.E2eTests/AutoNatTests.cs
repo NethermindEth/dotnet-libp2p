@@ -5,10 +5,12 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Multiformats.Address;
+using Multiformats.Address.Protocols;
 using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.AutoNat;
+using Nethermind.Libp2p.Protocols.AutoNat.Dto;
 using NUnit.Framework;
 
 namespace Libp2p.E2eTests;
@@ -49,6 +51,112 @@ public class AutoNatTests
         AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
 
         Assert.That(result, Is.EqualTo(new AutoNatProbeResult(closed, server.Identity.PeerId, Reachability.Private)));
+    }
+
+    [Test]
+    public async Task DialBackFromAPeerWithoutIdentifyCounts_WhenTheNonceComesAfterTheRefusal()
+    {
+        await using ServiceProvider provider = Services();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
+        BlankDialBack blank = new(blankProvider.GetRequiredService<IPeerFactory>());
+        await using ServiceProvider serverProvider = new ServiceCollection()
+            .AddLibp2p(builder => builder.AddProtocol(new AutoNatV2ServerProtocol(blank, new AutoNatV2ServerSettings { AllowPrivateAddresses = true })))
+            .BuildServiceProvider();
+        await using ILocalPeer server = serverProvider.GetRequiredService<IPeerFactory>().Create();
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await server.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
+
+        AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
+
+        Assert.That(result?.Reachability, Is.EqualTo(Reachability.Public));
+    }
+
+    [Test]
+    public async Task SessionWhoseRemoteRefusesIdentifyClosesAfterTheGrace_WithoutBeingConnected()
+    {
+        await using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton(new IdentifyRefusalGrace(TimeSpan.FromSeconds(1)))
+            .AddLibp2p(builder => builder.WithAutoNat())
+            .BuildServiceProvider();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        await using ILocalPeer peer = provider.GetRequiredService<IPeerFactory>().Create();
+        await using ILocalPeer blank = blankProvider.GetRequiredService<IPeerFactory>().Create();
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await peer.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        int connected = 0;
+        peer.OnConnected += _ => Interlocked.Increment(ref connected);
+
+        ISession session = await blank.DialAsync(peer.ListenAddresses.Single(), deadline.Token);
+        // An inbound session asks for Identify once the remote opens its first stream.
+        Task ping = session.DialAsync<PingProtocol>(deadline.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(await ClosesWithin(session, TimeSpan.FromMilliseconds(200)), Is.False, "closed on the refusal");
+            Assert.That(await ClosesWithin(session, TimeSpan.FromSeconds(3)), Is.True, "still open after the grace");
+            Assert.That(Volatile.Read(ref connected), Is.Zero);
+        }
+        await ping.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    // Peers like go-libp2p's dial-back host, which serves no Identify.
+    private static ServiceProvider WithoutIdentify() => new ServiceCollection().AddLibp2p<NoIdentifyBuilder>().BuildServiceProvider();
+
+    private sealed class NoIdentifyBuilder(IServiceProvider provider) : Libp2pPeerFactoryBuilder(provider)
+    {
+        protected override ProtocolRef? Identify() => null;
+        protected override ProtocolRef? IdentifyPush() => null;
+    }
+
+    private static async Task<bool> ClosesWithin(ISession session, TimeSpan time)
+    {
+        try
+        {
+            await Task.Delay(time, session.Closed);
+            return false;
+        }
+        catch (OperationCanceledException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>Dials back from a new peer without Identify, like go-libp2p.</summary>
+    private sealed class BlankDialBack(IPeerFactory peers) : IAutoNatDialBack
+    {
+        public bool CanDial(Multiaddress addr) => true;
+
+        public async Task<DialStatus> DialBackAsync(PeerId peer, Multiaddress addr, ulong nonce, CancellationToken token)
+        {
+            await using ILocalPeer blank = peers.Create();
+            try
+            {
+                ISession session = await blank.DialAsync(addr.Clone().Add<P2P>(peer.ToString()), token);
+                return await session.DialAsync(new HeldDialBack(), nonce, token) ? DialStatus.Ok : DialStatus.EDialBackError;
+            }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                return DialStatus.EDialBackError;
+            }
+        }
+    }
+
+    // Opens the dial-back stream, which makes the client ask for Identify, and holds the nonce: a client that drops
+    // the connection on the refusal does it meanwhile.
+    private sealed class HeldDialBack : ISessionProtocol<ulong, bool>
+    {
+        public string Id => AutoNatV2DialBackProtocol.ProtocolId;
+
+        public async Task<bool> DialAsync(IChannel channel, ISessionContext context, ulong nonce)
+        {
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            return await new AutoNatV2DialBackProtocol().DialAsync(channel, context, nonce);
+        }
+
+        public Task ListenAsync(IChannel channel, ISessionContext context) => throw new NotSupportedException();
     }
 
     private static ServiceProvider Services() => new ServiceCollection()

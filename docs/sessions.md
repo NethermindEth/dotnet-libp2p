@@ -170,7 +170,11 @@ Active sessions and noncooperative custom protocols can still occupy all capacit
 An inbound connection has **15 seconds** from connection-context creation to session
 registration, including security negotiation and the wait for the first Yamux stream.
 Both inbound and outbound sessions then have **15 seconds** to finish initialization,
-including Identify negotiation and its response. Expiry disconnects the session,
+including Identify negotiation and its response. An inbound session whose remote
+refuses Identify fails at once, unless the peer has an `IdentifyRefusalGrace` peer
+service (`WithAutoNat()` adds the registered one, or five seconds): it then stays open that long, or until the
+remote closes it, so the remote's streams can finish, and is never reported connected.
+Expiry disconnects the session,
 cancels I/O, and releases its peer-store retention. Established sessions survive these
 deadlines. Each multistream negotiation also has a **15 second** deadline which stops
 before the selected protocol runs, so long-lived application streams remain supported.

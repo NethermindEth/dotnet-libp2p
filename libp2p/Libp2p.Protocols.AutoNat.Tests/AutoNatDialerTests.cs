@@ -2,7 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Quic;
+using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
@@ -51,6 +53,35 @@ public class AutoNatDialerTests
         AutoNatDialer dialer = new(new ProtocolStackSettings { TopProtocols = [quic], Protocols = new() { [quic] = [] } });
 
         Assert.That(dialer.CanDial("/ip4/8.8.8.8/udp/4001/quic-v1"), Is.EqualTo(QuicListener.IsSupported));
+    }
+
+    [Test]
+    public void AddressCanBeDialedOnlyInAnIpFamilyTheHostCanReach()
+    {
+        ProtocolRef tcp = new(new StalledTransport());
+        AutoNatDialer dialer = new(new ProtocolStackSettings { TopProtocols = [tcp], Protocols = new() { [tcp] = [] } });
+        IPAddress ipv6 = IPAddress.Parse("2001:4860:4860::8888");
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(dialer.CanDial("/ip4/8.8.8.8/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv4));
+            Assert.That(dialer.CanDial($"/ip6/{ipv6}/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv6 && HasRoute(ipv6)));
+        }
+    }
+
+    // Whether the OS has a route to the address, as a connecting UDP socket reports it.
+    private static bool HasRoute(IPAddress ip)
+    {
+        try
+        {
+            using UdpClient udp = new(ip.AddressFamily);
+            udp.Connect(ip, 9);
+            return true;
+        }
+        catch (SocketException)
+        {
+            return false;
+        }
     }
 
     [Test]

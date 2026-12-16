@@ -45,6 +45,36 @@ public class MultistreamProtocolTests
         }
     }
 
+    [TestCase("na", typeof(ProtocolNotSupportedException))]
+    [TestCase("/test/other", typeof(ChannelClosedException))]
+    public async Task OnlyAnExplicitRefusalOfTheSelectedProtocolIsReportedAsNotSupported(string answer, Type failure)
+    {
+        Channel channel = new();
+        IChannel remote = channel.Reverse;
+        IConnectionContext context = Substitute.For<IConnectionContext>();
+        IProtocol selected = Substitute.For<IProtocol>();
+        selected.Id.Returns("/test/refused");
+        TaskCompletionSource<object?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        context.UpgradeOptions.Returns(new UpgradeOptions { SelectedProtocol = selected, CompletionSource = completion });
+        MultistreamProtocol protocol = new();
+        Task negotiation = protocol.DialAsync(channel, context);
+        try
+        {
+            await remote.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2));
+            await remote.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(2));
+            await remote.WriteLineAsync(protocol.Id);
+            await remote.WriteLineAsync(answer);
+            await negotiation.WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.That(completion.Task.Exception?.InnerException, Is.TypeOf(failure));
+        }
+        finally
+        {
+            await remote.AbortAsync();
+            await negotiation.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
     [Test]
     public async Task Test_ConnectionEstablished_AfterHandshake()
     {

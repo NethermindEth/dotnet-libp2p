@@ -12,7 +12,8 @@ public static class AutoNatExtensions
 {
     /// <summary>
     /// Adds the AutoNAT v2 server, which dials back from a private peer, and the <see cref="AutoNatClient"/> peer service
-    /// with its dial-back handler. Register <see cref="AutoNatV2ServerSettings"/> or <see cref="AutoNatV2ClientSettings"/> to change their defaults.
+    /// with its dial-back handler. Register <see cref="AutoNatV2ServerSettings"/>, <see cref="AutoNatV2ClientSettings"/> or
+    /// an <see cref="IdentifyRefusalGrace"/> (five seconds by default) to change their defaults.
     /// </summary>
     public static ILibp2pPeerFactoryBuilder WithAutoNat(this ILibp2pPeerFactoryBuilder builder)
     {
@@ -22,6 +23,8 @@ public static class AutoNatExtensions
         }
 
         services.AddPeerService<AutoNatClient>((peer, sp) => new AutoNatClient(peer, sp.GetService<AutoNatV2ClientSettings>(), sp.GetService<TimeProvider>()));
+        // go-libp2p dials back from a host without Identify, and may send the nonce after refusing it.
+        services.AddPeerService((_, sp) => sp.GetService<IdentifyRefusalGrace>() ?? new IdentifyRefusalGrace(TimeSpan.FromSeconds(5)));
         // Same inbound stream allowance as the built-in protocols.
         protocols.AddProtocolFactory(sp =>
         {

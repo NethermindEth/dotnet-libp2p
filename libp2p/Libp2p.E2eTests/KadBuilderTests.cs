@@ -354,7 +354,7 @@ public class KadBuilderTests
         Assert.That(await sender.PutValueAsync(server.Identity.PeerId.ToDhtNode(server.ListenAddresses.Select(address => address.ToString())), [1], [10], deadline.Token), Is.True);
         var reverse = new LibP2pKademliaMessageSender(server);
         var clientNode = client.Identity.PeerId.ToDhtNode(client.ListenAddresses.Select(address => address.ToString()));
-        Assert.That(async () => await reverse.GetValueAsync(clientNode, [1], deadline.Token), Throws.TypeOf<Nethermind.Libp2p.Core.Exceptions.ChannelClosedException>());
+        Assert.That(async () => await reverse.GetValueAsync(clientNode, [1], deadline.Token), Throws.TypeOf<Nethermind.Libp2p.Core.Exceptions.ProtocolNotSupportedException>());
     }
 
     [Test]
