@@ -188,6 +188,8 @@ public class RelayE2eTests
 
         Task<ISession> dial = initiator.DialAsync(CircuitAddress(relay, target));
         await stop.Received.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // The target can see the stream before the relay finishes negotiating it and starts its timer.
+        await UntilAsync(() => relayClock.ActiveTimersFor(RelayHopProtocol.StopHandshakeTimeout) == 1);
         relayClock.Advance(RelayHopProtocol.StopHandshakeTimeout);
 
         PeerConnectionException? failure = Assert.ThrowsAsync<PeerConnectionException>(async () => await dial.WaitAsync(TimeSpan.FromSeconds(10)));
@@ -252,6 +254,12 @@ public class RelayE2eTests
 
     private static Multiaddress CircuitAddress(ILocalPeer relay, ILocalPeer target)
         => Multiaddress.Decode($"{relay.ListenAddresses.First()}/p2p-circuit/p2p/{target.Identity.PeerId}");
+
+    private static async Task UntilAsync(Func<bool> condition)
+    {
+        using CancellationTokenSource timeout = new(TimeSpan.FromSeconds(10));
+        while (!condition()) await Task.Delay(10, timeout.Token);
+    }
 
     private static Task WhenClosed(ISession session)
     {
