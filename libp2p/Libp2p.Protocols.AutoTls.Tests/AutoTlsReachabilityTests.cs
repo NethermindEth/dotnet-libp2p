@@ -178,6 +178,53 @@ public class AutoTlsReachabilityTests
         _ = peer.DidNotReceive().Sessions;
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task ReplacingAListenerCancelsItsPendingCustomGateCheck(bool returnsStaleSuccess)
+    {
+        Multiaddress initial = "/ip4/1.1.1.1/tcp/4001";
+        Multiaddress replacement = "/ip4/1.1.1.1/tcp/4002";
+        TaskCompletionSource checkingOriginal = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource originalCanceled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        IAutoTlsReachabilityGate gate = Substitute.For<IAutoTlsReachabilityGate>();
+        gate.IsReachableAsync(Arg.Is<IReadOnlyList<Multiaddress>>(addresses => addresses.SequenceEqual(new[] { initial })),
+            Arg.Any<CancellationToken>()).Returns(call => WaitOnOriginalAsync(call.Arg<CancellationToken>()));
+        gate.IsReachableAsync(Arg.Is<IReadOnlyList<Multiaddress>>(addresses => addresses.SequenceEqual(new[] { replacement })),
+            Arg.Any<CancellationToken>()).Returns(ValueTask.FromResult(true));
+
+        // The clock stays fixed so the new check must run without waiting for a retry delay.
+        await using Harness harness = new(gate, new ManualTimeProvider());
+        ILocalPeer peer = Substitute.For<ILocalPeer>();
+        peer.Identity.Returns(TestPeers.Identity(3));
+        using (harness.Manager.RegisterListener(peer, [initial]))
+        {
+            await harness.Manager.StartAsync(CancellationToken.None);
+            await checkingOriginal.Task.WaitAsync(Timeout);
+        }
+
+        using IDisposable? registration = harness.Manager.RegisterListener(peer, [replacement]);
+        await originalCanceled.Task.WaitAsync(Timeout);
+        await harness.Acme.Attempted.Task.WaitAsync(Timeout);
+        Assert.That(harness.Acme.Attempts, Is.EqualTo(1));
+        Assert.That(harness.Acme.Addresses, Is.EqualTo(new[] { replacement }));
+
+        async ValueTask<bool> WaitOnOriginalAsync(CancellationToken ct)
+        {
+            checkingOriginal.TrySetResult();
+            try
+            {
+                await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, ct);
+                return false;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                originalCanceled.TrySetResult();
+                if (returnsStaleSuccess) return true;
+                throw;
+            }
+        }
+    }
+
     private static ISession Session(Multiaddress local)
     {
         ISession session = Substitute.For<ISession>();

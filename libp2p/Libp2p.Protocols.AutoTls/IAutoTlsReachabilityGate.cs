@@ -27,6 +27,8 @@ public interface IAutoTlsReachabilityGate
     /// renewal window keeps serving it however this answers, and only the renewal waits.
     /// A custom gate should return <c>false</c> while reachability is unknown. The manager
     /// retries after <see cref="AutoTlsOptions.RetryDelay"/>.
+    /// Honor <paramref name="ct"/> so a pending check can end when the probe configuration changes
+    /// or the manager stops.
     /// </remarks>
     ValueTask<bool> IsReachableAsync(IReadOnlyList<Multiaddress> announcedAddresses, CancellationToken ct);
 }
