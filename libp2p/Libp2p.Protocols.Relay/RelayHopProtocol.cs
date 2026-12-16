@@ -75,7 +75,7 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
     {
         ulong expire = (ulong)DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
         // Relay addrs (without p2p-circuit) so the client can build circuit multiaddrs; spec 2.2.1.
-        byte[][] addrs = context.Peer.ListenAddresses.Select(a => a.ToBytes()).ToArray();
+        byte[][] addrs = context.Peer.ListenAddressesSnapshot.Select(a => a.ToBytes()).ToArray();
         _reservationStore.Add(peerId, expire, addrs, null, context);
         _logger?.LogDebug("Hop: RESERVE accepted for peer {PeerId}", peerId);
 

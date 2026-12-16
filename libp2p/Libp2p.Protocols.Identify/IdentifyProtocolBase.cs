@@ -175,7 +175,7 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         Libp2pSetupException.ThrowIfNull(_protocolStackSettings.Protocols);
 
         // Allow remote peers receive routable addresses in both the signed peer record
-        Multiaddress[] advertisedAddresses = ExpandWildcardAddresses(context.Peer.ListenAddresses).ToArray();
+        Multiaddress[] advertisedAddresses = ExpandWildcardAddresses(context.Peer.ListenAddressesSnapshot).ToArray();
 
         Identify.Dto.Identify identify = new()
         {
