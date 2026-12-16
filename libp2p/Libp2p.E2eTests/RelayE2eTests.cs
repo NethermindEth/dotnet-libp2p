@@ -15,6 +15,7 @@ using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Relay;
 using Nethermind.Libp2p.Protocols.Relay.Dto;
+using NSubstitute;
 using NUnit.Framework;
 
 namespace Libp2p.E2eTests;
@@ -195,6 +196,40 @@ public class RelayE2eTests
         PeerConnectionException? failure = Assert.ThrowsAsync<PeerConnectionException>(async () => await dial.WaitAsync(TimeSpan.FromSeconds(10)));
         Assert.That(failure!.InnerException, Is.TypeOf<CircuitRelayException>());
         Assert.That(((CircuitRelayException)failure.InnerException!).Status, Is.EqualTo(Status.ConnectionFailed));
+    }
+
+    [Test]
+    public async Task Relay_TargetNeverDrainsStop_FailsAfterHandshakeTimeout()
+    {
+        // Over yamux the write completes as soon as the stream's send pump takes it, so it only blocks once the
+        // target's whole connection is backed up. A bare channel blocks it deterministically: a write completes
+        // only when a reader takes it, and nothing reads the target's end.
+        ManualTimeProvider clock = new();
+        PeerId target = TestPeers.PeerId(2);
+        Channel stop = new();
+        ISessionContext targetSession = Substitute.For<ISessionContext>();
+        targetSession.Clock.Returns(clock);
+        targetSession.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.Arg<ISessionProtocol>().DialAsync(stop, targetSession));
+        RelayReservationStore reservations = new();
+        reservations.Add(target, ulong.MaxValue, [], null, targetSession);
+        ISessionContext initiatorSession = Substitute.For<ISessionContext>();
+        initiatorSession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(1) });
+        Channel hop = new();
+        IChannel initiatorEnd = hop.Reverse;
+
+        Task relaying = new RelayHopProtocol(reservations).ListenAsync(hop, initiatorSession);
+        await initiatorEnd.WriteSizeAndProtobufAsync(new HopMessage
+        {
+            Type = HopMessage.Types.Type.Connect,
+            Peer = new Peer { Id = ByteString.CopyFrom(target.Bytes) }
+        });
+        await UntilAsync(() => clock.ActiveTimersFor(RelayHopProtocol.StopHandshakeTimeout) == 1);
+        clock.Advance(RelayHopProtocol.StopHandshakeTimeout);
+
+        HopMessage response = await initiatorEnd.ReadPrefixedProtobufAsync(HopMessage.Parser).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(response.Status, Is.EqualTo(Status.ConnectionFailed));
+        await relaying.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     [Test]

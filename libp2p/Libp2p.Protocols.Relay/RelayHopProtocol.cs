@@ -173,9 +173,11 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
         {
             try
             {
+                // Expiry aborts the stream, which ends a write the target never drains as well as the read.
                 using CancellationTokenSource handshake = new(StopHandshakeTimeout, context.Clock);
+                using CancellationTokenRegistration abort = handshake.Token.Register(static state => _ = ((IChannel)state!).AbortAsync(), downChannel);
                 await downChannel.WriteSizeAndProtobufAsync(request).ConfigureAwait(false);
-                StopMessage response = await downChannel.ReadPrefixedProtobufAsync(StopMessage.Parser, handshake.Token).ConfigureAwait(false);
+                StopMessage response = await downChannel.ReadPrefixedProtobufAsync(StopMessage.Parser).ConfigureAwait(false);
                 _response.TrySetResult(response.Status);
                 if (response.Status != Status.Ok) return;
             }
