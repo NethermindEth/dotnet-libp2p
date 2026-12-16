@@ -13,6 +13,13 @@ public interface ITlsCertificateProvider
     event Action<X509Certificate2>? CertificateChanged;
     Task<X509Certificate2> WaitForCertificateAsync(CancellationToken ct);
 
+    /// <summary>Offer a listener's probes until its addresses change or the listener stops.</summary>
+    IDisposable? RegisterListener(ILocalPeer peer, IReadOnlyList<Multiaddress> announcedAddresses)
+    {
+        Configure(peer.Identity, announcedAddresses);
+        return null;
+    }
+
     /// <summary>
     /// Provide the local peer identity and the publicly-reachable multiaddrs
     /// that the p2p-forge broker should probe before issuing a certificate.
