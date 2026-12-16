@@ -123,6 +123,11 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
     /// <see cref="MaxMessageLength"/>, and merge them as protobuf does: later fields replace
     /// earlier ones and repeated fields add up.
     /// </summary>
+    /// <remarks>
+    /// A remote that keeps the stream open after a complete message makes this wait until
+    /// the caller's deadline. Returning at the first signed peer record would avoid that,
+    /// but would lose protocol IDs a sender puts in a later message. See the README.
+    /// </remarks>
     /// <exception cref="InvalidDataException">A message is too long, or there are <see cref="MaxMessages"/> or more.</exception>
     private static async Task<Identify.Dto.Identify> ReadMessages(IChannel channel, CancellationToken token)
     {
