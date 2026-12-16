@@ -3,7 +3,7 @@
 
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
-using Multiformats.Address;
+using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Relay;
 using Nethermind.Libp2p.Protocols.Relay.Dto;
@@ -16,22 +16,18 @@ namespace Nethermind.Libp2p.Protocols;
 /// </summary>
 public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
 {
+    internal const string ProtocolId = "/libp2p/circuit/relay/0.2.0/hop";
     private static readonly MessageParser<HopMessage> Parser = HopMessage.Parser;
     private readonly IRelayReservationStore _reservationStore;
-    private readonly RelayStopProtocol _stopProtocol;
     private readonly ILogger<RelayHopProtocol>? _logger;
 
-    public RelayHopProtocol(
-        IRelayReservationStore reservationStore,
-        RelayStopProtocol stopProtocol,
-        ILoggerFactory? loggerFactory = null)
+    public RelayHopProtocol(IRelayReservationStore reservationStore, ILoggerFactory? loggerFactory = null)
     {
         _reservationStore = reservationStore ?? throw new ArgumentNullException(nameof(reservationStore));
-        _stopProtocol = stopProtocol ?? throw new ArgumentNullException(nameof(stopProtocol));
         _logger = loggerFactory?.CreateLogger<RelayHopProtocol>();
     }
 
-    public string Id => "/libp2p/circuit/relay/0.2.0/hop";
+    public string Id => ProtocolId;
 
     public async Task ListenAsync(IChannel channel, ISessionContext context)
     {
@@ -41,6 +37,14 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
         {
             _logger?.LogWarning("Hop Listen: no remote peer id");
             await SendHopStatusAsync(channel, Status.MalformedMessage).ConfigureAwait(false);
+            return;
+        }
+
+        // Spec: implementations should not accept reservations or connection initiations over relayed connections.
+        if (context.State.RemoteAddress?.Has<P2PCircuit>() == true)
+        {
+            _logger?.LogDebug("Hop Listen: {Type} from {PeerId} over a relayed connection - PERMISSION_DENIED", request.Type, remotePeerId);
+            await SendHopStatusAsync(channel, Status.PermissionDenied).ConfigureAwait(false);
             return;
         }
 
@@ -124,30 +128,92 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
             Limit = request.Limit
         };
 
+        // The hop stream stays open for the whole circuit: the stop dial confirms it and relays its bytes.
+        StopConnect stop = new(connectStop, channel, request.Limit);
+        Task circuit = entry.SessionContext.DialAsync(stop, context.UpgradeOptions?.CancellationToken ?? context.Token);
+        await Task.WhenAny(stop.Response, circuit).ConfigureAwait(false);
+        Status status = stop.Response.IsCompleted ? stop.Response.Result : Status.ConnectionFailed;
+        if (status != Status.Ok)
+        {
+            _logger?.LogDebug("Hop: CONNECT to {Target} - stop returned {Status}", targetPeerId, status);
+            await SendHopStatusAsync(channel, status).ConfigureAwait(false);
+        }
+        else
+        {
+            _logger?.LogDebug("Hop: CONNECT to {Target} - OK", targetPeerId);
+        }
+
         try
         {
-            _stopProtocol.RegisterPendingBridge(entry.SessionContext, initiatorPeerId, channel);
-
-            StopMessage stopResponse = await entry.SessionContext
-                .DialAsync<RelayStopProtocol, StopMessage, StopMessage>(connectStop)
-                .ConfigureAwait(false);
-
-            if (stopResponse.Status != Status.Ok)
-            {
-                _logger?.LogDebug("Hop: CONNECT to {Target} - stop returned {Status}", targetPeerId, stopResponse.Status);
-                await SendHopStatusAsync(channel, stopResponse.Status).ConfigureAwait(false);
-                return;
-            }
-
-            _logger?.LogDebug("Hop: CONNECT to {Target} - OK", targetPeerId);
-            await SendHopStatusAsync(channel, Status.Ok, request.Limit).ConfigureAwait(false);
-            // TODO: Bridge hop channel and stop stream for full relayed connection (requires access to stop channel from DialAsync)
+            await circuit.ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _logger?.LogWarning(ex, "Hop: CONNECT to {Target} failed", targetPeerId);
-            await SendHopStatusAsync(channel, Status.ConnectionFailed).ConfigureAwait(false);
+            _logger?.LogDebug(ex, "Hop: circuit from {Initiator} to {Target} ended with an error", initiatorPeerId, targetPeerId);
         }
+    }
+
+    /// <summary>
+    /// Sends a stop CONNECT to the target. When the target accepts, confirms the circuit on the hop stream
+    /// and relays bytes between the two streams until the circuit ends.
+    /// </summary>
+    private sealed class StopConnect(StopMessage request, IChannel hopChannel, Limit? limit) : ISessionProtocol
+    {
+        private readonly TaskCompletionSource<Status> _response = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>The target's answer, or CONNECTION_FAILED when the stop stream fails before one arrives.</summary>
+        public Task<Status> Response => _response.Task;
+
+        public string Id => RelayStopProtocol.ProtocolId;
+
+        public Task ListenAsync(IChannel downChannel, ISessionContext context) => throw new NotSupportedException();
+
+        public async Task DialAsync(IChannel downChannel, ISessionContext context)
+        {
+            try
+            {
+                await downChannel.WriteSizeAndProtobufAsync(request).ConfigureAwait(false);
+                StopMessage response = await downChannel.ReadPrefixedProtobufAsync(StopMessage.Parser).ConfigureAwait(false);
+                _response.TrySetResult(response.Status);
+                if (response.Status != Status.Ok) return;
+            }
+            finally
+            {
+                _response.TrySetResult(Status.ConnectionFailed);
+            }
+
+            await SendHopStatusAsync(hopChannel, Status.Ok, limit).ConfigureAwait(false);
+            await BridgeAsync(hopChannel, downChannel).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Relays bytes both ways until each side ends its writes. If either side fails, aborts both.</summary>
+    private static async Task BridgeAsync(IChannel hop, IChannel stop)
+    {
+        Task hopToStop = ForwardAsync(hop, stop);
+        Task stopToHop = ForwardAsync(stop, hop);
+        try
+        {
+            await await Task.WhenAny(hopToStop, stopToHop).ConfigureAwait(false);
+            await Task.WhenAll(hopToStop, stopToHop).ConfigureAwait(false);
+        }
+        catch
+        {
+            await hop.AbortAsync().ConfigureAwait(false);
+            await stop.AbortAsync().ConfigureAwait(false);
+            await Task.WhenAll(hopToStop, stopToHop).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            throw;
+        }
+    }
+
+    private static async Task ForwardAsync(IChannel from, IChannel to)
+    {
+        await foreach (ReadResult chunk in from.ReadAllAsync())
+        {
+            await chunk.WriteToAsync(to).OrThrow().ConfigureAwait(false);
+        }
+
+        await to.WriteEofAsync().ConfigureAwait(false);
     }
 
     private static async Task SendHopStatusAsync(IChannel channel, Status status, Limit? limit = null)

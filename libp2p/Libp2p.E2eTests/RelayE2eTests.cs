@@ -5,9 +5,11 @@ using Google.Protobuf;
 using Google.Protobuf.Collections;
 using Google.Protobuf.WellKnownTypes;
 using Multiformats.Address;
+using Multiformats.Address.Protocols;
 using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
+using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Relay;
@@ -20,7 +22,7 @@ namespace Libp2p.E2eTests;
 /// Circuit relay v2 E2e tests. These run in Libp2p.E2eTests (not Pubsub E2eTests);
 /// any failure in Libp2p.Protocols.Pubsub.E2eTests is unrelated (e.g. flaky reconnection tests).
 /// </summary>
-public class RelayE2eTestSetup : E2eTestSetup
+public class RelayE2eTestSetup(params int[] peersWithoutCircuitListener) : E2eTestSetup
 {
     protected override IPeerFactoryBuilder ConfigureLibp2p(ILibp2pPeerFactoryBuilder builder)
     {
@@ -28,8 +30,9 @@ public class RelayE2eTestSetup : E2eTestSetup
         return base.ConfigureLibp2p(builder.WithRelay());
     }
 
-    protected override Multiaddress[] GetListenAddresses(int index) =>
-        [Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")];
+    protected override Multiaddress[] GetListenAddresses(int index) => peersWithoutCircuitListener.Contains(index)
+        ? [Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")]
+        : [Multiaddress.Decode("/ip4/127.0.0.1/tcp/0"), Multiaddress.Decode("/p2p-circuit")];
 }
 
 [TestFixture]
@@ -91,5 +94,105 @@ public class RelayE2eTests
             await initiatorToRelaySession.DialAsync<RelayHopProtocol, HopMessage, HopMessage>(connectRequest);
 
         Assert.That(connectResponse.Status, Is.EqualTo(Status.Ok), "CONNECT should succeed once reservation exists");
+    }
+
+    [Test]
+    public async Task CircuitAddress_DialsTargetThroughRelay_AndCarriesApplicationData()
+    {
+        await using RelayE2eTestSetup test = new();
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await ReserveAsync(target, relay);
+
+        ISession session = await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(session.RemotePeerId, Is.EqualTo(target.Identity.PeerId));
+        Assert.That(session.RemoteAddress.Has<P2PCircuit>(), Is.True);
+        Assert.That(await session.DialAsync<IncrementNumberTestProtocol, int, int>(41).WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(42));
+        await session.DialAsync<PingProtocol>().WaitAsync(TimeSpan.FromSeconds(10));
+
+        ISession inbound = target.Sessions.Single(s => s.RemotePeerId == initiator.Identity.PeerId);
+        Assert.That(inbound.RemoteAddress.ToString(), Does.EndWith($"/p2p/{relay.Identity.PeerId}/p2p-circuit/p2p/{initiator.Identity.PeerId}"));
+        Assert.That(await inbound.DialAsync<IncrementNumberTestProtocol, int, int>(1).WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(2));
+    }
+
+    [Test]
+    public async Task CircuitAddress_WithoutReservation_FailsWithNoReservation()
+    {
+        await using RelayE2eTestSetup test = new();
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+
+        PeerConnectionException? failure = Assert.ThrowsAsync<PeerConnectionException>(
+            async () => await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.That(failure!.InnerException, Is.TypeOf<CircuitRelayException>());
+        Assert.That(((CircuitRelayException)failure.InnerException!).Status, Is.EqualTo(Status.NoReservation));
+    }
+
+    [Test]
+    public async Task CircuitAddress_TargetNotListeningOnCircuit_FailsWithConnectionFailed()
+    {
+        await using RelayE2eTestSetup test = new(2);
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await ReserveAsync(target, relay);
+
+        PeerConnectionException? failure = Assert.ThrowsAsync<PeerConnectionException>(
+            async () => await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10)));
+
+        Assert.That(failure!.InnerException, Is.TypeOf<CircuitRelayException>());
+        Assert.That(((CircuitRelayException)failure.InnerException!).Status, Is.EqualTo(Status.ConnectionFailed));
+    }
+
+    [Test]
+    public async Task RelayedConnection_RefusesHopRequests()
+    {
+        await using RelayE2eTestSetup test = new();
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await ReserveAsync(target, relay);
+        ISession session = await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        HopMessage response = await session.DialAsync<RelayHopProtocol, HopMessage, HopMessage>(
+            new HopMessage { Type = HopMessage.Types.Type.Reserve }).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(response.Status, Is.EqualTo(Status.PermissionDenied));
+    }
+
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RelayedConnection_ClosesOnBothEndsWhenOneEndLeavesRelay(bool initiatorLeaves)
+    {
+        await using RelayE2eTestSetup test = new();
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await ReserveAsync(target, relay);
+        ISession session = await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(await session.DialAsync<IncrementNumberTestProtocol, int, int>(1).WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(2));
+        ISession inbound = target.Sessions.Single(s => s.RemotePeerId == initiator.Identity.PeerId);
+        Task closed = Task.WhenAll(WhenClosed(session), WhenClosed(inbound));
+
+        ILocalPeer leaving = initiatorLeaves ? initiator : target;
+        await leaving.Sessions.Single(s => s.RemotePeerId == relay.Identity.PeerId).DisconnectAsync();
+
+        await closed.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    private static async Task ReserveAsync(ILocalPeer target, ILocalPeer relay)
+    {
+        ISession session = await target.DialAsync(relay.ListenAddresses.First());
+        HopMessage response = await session.DialAsync<RelayHopProtocol, HopMessage, HopMessage>(new HopMessage { Type = HopMessage.Types.Type.Reserve });
+        Assert.That(response.Status, Is.EqualTo(Status.Ok));
+    }
+
+    private static Multiaddress CircuitAddress(ILocalPeer relay, ILocalPeer target)
+        => Multiaddress.Decode($"{relay.ListenAddresses.First()}/p2p-circuit/p2p/{target.Identity.PeerId}");
+
+    private static Task WhenClosed(ISession session)
+    {
+        TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.Closed.Register(() => closed.TrySetResult());
+        return closed.Task;
     }
 }
