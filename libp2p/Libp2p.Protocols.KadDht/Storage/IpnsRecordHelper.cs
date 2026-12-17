@@ -5,6 +5,7 @@ using System.Formats.Cbor;
 using System.Text;
 using Google.Protobuf;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2P.Protocols.KadDht.Dto;
 
 namespace Libp2p.Protocols.KadDht.Storage;
@@ -50,6 +51,12 @@ public static class IpnsRecordHelper
     /// The record is signed with both v1 (legacy) and v2 signatures for maximum
     /// interoperability with all libp2p implementations.
     /// </para>
+    /// <para>
+    /// A record of an ML-DSA identity carries the v2 signature only. No resolver that
+    /// still needs v1 can verify ML-DSA, and a second signature of up to 4,627 bytes
+    /// would take an ML-DSA-87 record past the 10 KiB that the IPNS specification
+    /// guarantees.
+    /// </para>
     /// </summary>
     /// <param name="identity">The identity (with private key) of the record author.</param>
     /// <param name="contentPath">The content path this IPNS record points to (e.g., <c>/ipfs/Qm...</c>).</param>
@@ -85,15 +92,6 @@ public static class IpnsRecordHelper
         Buffer.BlockCopy(cborData, 0, sigV2Input, SigningDomain.Length, cborData.Length);
         byte[] signatureV2 = identity.Sign(sigV2Input);
 
-        // Build v1 signature (legacy): Sign(value || validity || "EOL")
-        // This maintains backward compatibility with older implementations
-        byte[] eolTag = "EOL"u8.ToArray();
-        byte[] sigV1Input = new byte[valueBytes.Length + validityBytes.Length + eolTag.Length];
-        Buffer.BlockCopy(valueBytes, 0, sigV1Input, 0, valueBytes.Length);
-        Buffer.BlockCopy(validityBytes, 0, sigV1Input, valueBytes.Length, validityBytes.Length);
-        Buffer.BlockCopy(eolTag, 0, sigV1Input, valueBytes.Length + validityBytes.Length, eolTag.Length);
-        byte[] signatureV1 = identity.Sign(sigV1Input);
-
         var entry = new IpnsEntry
         {
             Value = ByteString.CopyFrom(valueBytes),
@@ -101,13 +99,30 @@ public static class IpnsRecordHelper
             Validity = ByteString.CopyFrom(validityBytes),
             Sequence = sequence,
             Ttl = ttlNs,
-            SignatureV1 = ByteString.CopyFrom(signatureV1),
             SignatureV2 = ByteString.CopyFrom(signatureV2),
             Data = ByteString.CopyFrom(cborData),
             PubKey = identity.PublicKey.ToByteString()
         };
 
+        if (identity.PublicKey.Type != KeyType.Pkix)
+        {
+            entry.SignatureV1 = ByteString.CopyFrom(SignV1(identity, valueBytes, validityBytes));
+        }
+
         return entry.ToByteArray();
+    }
+
+    /// <summary>
+    /// The v1 (legacy) signature: Sign(value || validity || "EOL"), kept for older implementations.
+    /// </summary>
+    private static byte[] SignV1(Identity identity, byte[] valueBytes, byte[] validityBytes)
+    {
+        byte[] eolTag = "EOL"u8.ToArray();
+        byte[] sigV1Input = new byte[valueBytes.Length + validityBytes.Length + eolTag.Length];
+        Buffer.BlockCopy(valueBytes, 0, sigV1Input, 0, valueBytes.Length);
+        Buffer.BlockCopy(validityBytes, 0, sigV1Input, valueBytes.Length, validityBytes.Length);
+        Buffer.BlockCopy(eolTag, 0, sigV1Input, valueBytes.Length + validityBytes.Length, eolTag.Length);
+        return identity.Sign(sigV1Input);
     }
 
     /// <summary>

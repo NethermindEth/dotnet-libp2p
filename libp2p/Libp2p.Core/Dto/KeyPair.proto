@@ -6,6 +6,10 @@ enum KeyType {
   Ed25519 = 1;
   Secp256k1 = 2;
   ECDSA = 3;
+  // Generic containers (libp2p/specs#711, not final): a DER SubjectPublicKeyInfo
+  // and a DER OneAsymmetricKey. Only ML-DSA keys are accepted in them.
+  PKIX = 0x40;
+  PKCS8 = 0x41;
 }
 
 message PublicKey {

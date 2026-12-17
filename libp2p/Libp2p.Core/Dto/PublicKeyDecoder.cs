@@ -156,6 +156,12 @@ public static class PublicKeyDecoder
                         data = ByteString.CopyFrom(ecdsa.ExportSubjectPublicKeyInfo());
                     }
                     break;
+                case KeyType.Pkix:
+                    // Accepts only the canonical encoding, so there is nothing to re-encode.
+                    MLDsaKeys.ParsePublicKey(publicKey.Data.Span);
+                    break;
+                case KeyType.Pkcs8:
+                    throw new Libp2pException("PKCS8 is a private key type and cannot hold a public key.");
             }
         }
         catch (Exception e) when (e is not Libp2pException and not OutOfMemoryException)
