@@ -232,6 +232,84 @@ public class RelayE2eTests
         await relaying.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    [TestCase(StopMessage.Types.Type.Status, Status.Ok)]
+    [TestCase(StopMessage.Types.Type.Connect, Status.ConnectionFailed)]
+    [TestCase(null, Status.ConnectionFailed)]
+    public async Task Relay_ConfirmsTheCircuitOnlyOnAStopStatus(StopMessage.Types.Type? replyType, Status expected)
+    {
+        PeerId target = TestPeers.PeerId(2);
+        Channel stop = new();
+        IChannel targetEnd = stop.Reverse;
+        ISessionContext targetSession = Substitute.For<ISessionContext>();
+        targetSession.Clock.Returns(TimeProvider.System);
+        targetSession.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.Arg<ISessionProtocol>().DialAsync(stop, targetSession));
+        RelayReservationStore reservations = new();
+        reservations.Add(target, ulong.MaxValue, [], null, targetSession);
+        ISessionContext initiatorSession = Substitute.For<ISessionContext>();
+        initiatorSession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(1) });
+        Channel hop = new();
+        IChannel initiatorEnd = hop.Reverse;
+
+        Task relaying = new RelayHopProtocol(reservations).ListenAsync(hop, initiatorSession);
+        await initiatorEnd.WriteSizeAndProtobufAsync(new HopMessage
+        {
+            Type = HopMessage.Types.Type.Connect,
+            Peer = new Peer { Id = ByteString.CopyFrom(target.Bytes) }
+        });
+        await targetEnd.ReadPrefixedProtobufAsync(StopMessage.Parser).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        StopMessage reply = new() { Status = Status.Ok };
+        if (replyType is { } type) reply.Type = type;
+        await targetEnd.WriteSizeAndProtobufAsync(reply);
+
+        HopMessage response = await initiatorEnd.ReadPrefixedProtobufAsync(HopMessage.Parser).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(response.Status, Is.EqualTo(expected));
+        if (expected == Status.Ok)
+        {
+            await initiatorEnd.WriteLineAsync("relayed");
+            Assert.That(await targetEnd.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo("relayed"));
+        }
+        else
+        {
+            await relaying.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+    }
+
+    [TestCase(HopMessage.Types.Type.Status, true)]
+    [TestCase(HopMessage.Types.Type.Connect, false)]
+    [TestCase(null, false)]
+    public async Task CircuitDial_UpgradesOnlyOnAHopStatus(HopMessage.Types.Type? replyType, bool upgrades)
+    {
+        Channel hop = new();
+        IChannel relayEnd = hop.Reverse;
+        ISessionContext relaySession = Substitute.For<ISessionContext>();
+        relaySession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(1) });
+        ISession relay = Substitute.For<ISession>();
+        relay.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>())
+            .Returns(call => call.Arg<ISessionProtocol>().DialAsync(hop, relaySession));
+        ITransportContext transport = Substitute.For<ITransportContext>();
+        transport.Peer.DialAsync(Arg.Any<Multiaddress>(), Arg.Any<CancellationToken>()).Returns(relay);
+        INewConnectionContext connection = Substitute.For<INewConnectionContext>();
+        connection.State.Returns(new State());
+        transport.CreateConnection().Returns(connection);
+
+        Task dial = new P2pCircuitProtocol().DialAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit/p2p/{TestPeers.PeerId(2)}", CancellationToken.None);
+        await relayEnd.ReadPrefixedProtobufAsync(HopMessage.Parser).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+        HopMessage reply = new() { Status = Status.Ok };
+        if (replyType is { } type) reply.Type = type;
+        await relayEnd.WriteSizeAndProtobufAsync(reply);
+
+        if (upgrades)
+        {
+            await dial.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        else
+        {
+            Assert.ThrowsAsync<Libp2pException>(async () => await dial.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        transport.Received(upgrades ? 1 : 0).CreateConnection();
+    }
+
     [Test]
     public async Task RelayedConnection_RefusesHopRequests()
     {

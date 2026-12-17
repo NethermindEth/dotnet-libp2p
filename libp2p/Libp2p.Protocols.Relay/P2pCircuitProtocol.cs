@@ -104,6 +104,11 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
                 Peer = new Peer { Id = ByteString.CopyFrom(target.Bytes) }
             }).ConfigureAwait(false);
             HopMessage response = await downChannel.ReadPrefixedProtobufAsync(HopMessage.Parser).ConfigureAwait(false);
+            if (response.Type != HopMessage.Types.Type.Status)
+            {
+                throw new Libp2pException($"Relay {context.State.RemotePeerId} answered the circuit to {target} with a {response.Type} message instead of a status");
+            }
+
             if (response.Status != Status.Ok)
             {
                 throw new CircuitRelayException(response.Status, $"Relay {context.State.RemotePeerId} refused the circuit to {target}: {response.Status}");

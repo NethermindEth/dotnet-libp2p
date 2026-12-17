@@ -162,7 +162,7 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
     {
         private readonly TaskCompletionSource<Status> _response = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        /// <summary>The target's answer, or CONNECTION_FAILED when the stop stream fails before one arrives.</summary>
+        /// <summary>The target's status, or CONNECTION_FAILED when the stop stream fails or the target answers with anything but STATUS.</summary>
         public Task<Status> Response => _response.Task;
 
         public string Id => RelayStopProtocol.ProtocolId;
@@ -178,6 +178,7 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
                 using CancellationTokenRegistration abort = handshake.Token.Register(static state => _ = ((IChannel)state!).AbortAsync(), downChannel);
                 await downChannel.WriteSizeAndProtobufAsync(request).ConfigureAwait(false);
                 StopMessage response = await downChannel.ReadPrefixedProtobufAsync(StopMessage.Parser).ConfigureAwait(false);
+                if (response.Type != StopMessage.Types.Type.Status) return;
                 _response.TrySetResult(response.Status);
                 if (response.Status != Status.Ok) return;
             }
