@@ -8,6 +8,7 @@ using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Dto;
+using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Identify.Dto;
@@ -176,6 +177,53 @@ public class MLDsaIdentifyTests
         Assert.That(sentProtocols, Has.Length.GreaterThan(64).And.Length.LessThan(protocols.Length));
         Assert.That(sentProtocols, Is.EqualTo(protocols[..sentProtocols.Length]));
         Assert.That(SigningHelper.VerifyPeerRecord(sent[^1].SignedPeerRecord, sender.PublicKey, out _), Is.True);
+    }
+
+    // ML-DSA-87, no addresses, one protocol id: with an agent version of 5,520 bytes the
+    // first message is exactly 8 KiB with the id in it.
+    [TestCase(5520, 2, MaxMessageLength)]
+    [TestCase(5521, 3, MaxMessageLength - 15)]
+    public async Task TheFirstProtocolIdMovesToItsOwnMessageWhenTheRestFillsTheFirst(int agentVersionLength, int expectedMessages, int expectedFirstSize)
+    {
+        Identity sender = MLDsaIdentity(MLDsa87);
+        string[] protocols = ["/ipfs/id/1.0.0"];
+        IdentifyProtocol protocol = new(StackWith(protocols), new IdentifyProtocolSettings { AgentVersion = new string('a', agentVersionLength) });
+
+        List<Identify> sent = await SendAsync(protocol, sender, []);
+
+        Assert.That(sent, Has.Count.EqualTo(expectedMessages));
+        Assert.That(sent[0].CalculateSize(), Is.EqualTo(expectedFirstSize));
+        Assert.That(sent.Select(m => m.CalculateSize()), Is.All.LessThanOrEqualTo(MaxMessageLength));
+        Assert.That(sent.SelectMany(m => m.Protocols), Is.EqualTo(protocols));
+        Assert.That(sent[0].AgentVersion, Has.Length.EqualTo(agentVersionLength));
+        Assert.That(SigningHelper.VerifyPeerRecord(sent[^1].SignedPeerRecord, sender.PublicKey, out _), Is.True);
+    }
+
+    [Test]
+    public async Task TheOrderOfTheProtocolIdsDoesNotChangeWhichAddressesAreSent()
+    {
+        Identity sender = new();
+        Multiaddress[] addresses = Ip6Addresses(334);
+        string longId = "/long/".PadRight(940, 'p');
+
+        List<Identify> longFirst = await SendAsync(sender, addresses, [longId, "/test"]);
+        List<Identify> longLast = await SendAsync(sender, addresses, ["/test", longId]);
+
+        Assert.That(longFirst[0].ListenAddrs, Is.EqualTo(longLast[0].ListenAddrs));
+        Assert.That(longFirst[0].ListenAddrs, Has.Count.EqualTo(addresses.Length));
+        Assert.That(longFirst.SelectMany(m => m.Protocols), Is.EqualTo(new[] { longId, "/test" }));
+        Assert.That(longLast.SelectMany(m => m.Protocols), Is.EqualTo(new[] { "/test", longId }));
+        Assert.That(longFirst.Concat(longLast).Select(m => m.CalculateSize()), Is.All.LessThanOrEqualTo(MaxMessageLength));
+    }
+
+    [Test]
+    public void AProtocolIdTooLongForAnyMessageIsRefused()
+    {
+        string tooLong = "/long/".PadRight(MaxMessageLength, 'p');
+
+        Libp2pException? refused = Assert.ThrowsAsync<Libp2pException>(() => SendAsync(MLDsaIdentity(MLDsa87), [], [tooLong]));
+
+        Assert.That(refused!.Message, Does.Contain("exceeds the limit"));
     }
 
     [TestCase(MLDsa65, 64)]

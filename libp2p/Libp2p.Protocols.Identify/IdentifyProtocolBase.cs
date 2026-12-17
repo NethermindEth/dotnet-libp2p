@@ -292,7 +292,8 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
     /// A message that fits within <see cref="MaxMessageLength"/> goes out whole. Otherwise the
     /// signed peer record goes in a message of its own after the rest, as go-libp2p sends it,
     /// and the protocol ids that do not fit in the first message go in messages between the
-    /// two. The reader adds repeated fields up, so it sees one list.
+    /// two, which hold protocol ids only. The reader adds repeated fields up, so it sees
+    /// one list.
     /// </summary>
     private static Identify.Dto.Identify[] SplitToFit(Identify.Dto.Identify identify)
     {
@@ -310,7 +311,10 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         foreach (string protocol in identify.Protocols)
         {
             int entrySize = ProtocolTagSize + CodedOutputStream.ComputeStringSize(protocol);
-            if (size + entrySize > MaxMessageLength && messages[^1].Protocols.Count > 0)
+            // A protocol id that does not fit starts a new message, the first id too: the
+            // rest of the first message may leave no room for it. `size > 0` keeps an id
+            // too long for any message from leaving an empty message behind it.
+            if (size + entrySize > MaxMessageLength && size > 0)
             {
                 messages.Add(new Identify.Dto.Identify());
                 size = 0;
