@@ -386,8 +386,8 @@ public class KadDhtProtocolTests
     [Test]
     public async Task ProvideAsync_UsesCurrentListenAddresses()
     {
-        var listenAddresses = new System.Collections.ObjectModel.ObservableCollection<Multiaddress>();
-        _localPeer.ListenAddresses.Returns(listenAddresses);
+        List<Multiaddress> listenAddresses = [];
+        _localPeer.ListenAddressesSnapshot.Returns(_ => listenAddresses.ToArray());
 
         using KadDhtProtocol protocol = new(_localPeer, _messageSender, _dhtMessageSender, _options, _valueStore, _providerStore, _loggerFactory);
         string listenAddress = $"/ip4/127.0.0.1/tcp/4001/p2p/{_localPeer.Identity.PeerId}";

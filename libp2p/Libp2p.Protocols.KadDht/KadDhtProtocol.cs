@@ -570,7 +570,7 @@ public class KadDhtProtocol : ISessionProtocol, IDisposable
         {
             PeerId = _localPeer.Identity.PeerId,
             PublicKey = localPublicKey,
-            Multiaddrs = _localPeer.ListenAddresses.Select(addr => addr.ToString()).ToArray()
+            Multiaddrs = _localPeer.ListenAddressesSnapshot.Select(addr => addr.ToString()).ToArray()
         };
     }
 
