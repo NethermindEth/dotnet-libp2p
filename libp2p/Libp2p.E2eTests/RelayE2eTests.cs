@@ -480,14 +480,56 @@ public class RelayE2eTests
         transport.Received(1).ListenerStopped();
     }
 
-    /// <summary>A transport context whose relay session queues the relay's end of every hop stream the listener opens.</summary>
-    private static ITransportContext RelayListenerContext(TimeProvider clock, ConcurrentQueue<IChannel> reserves)
+    [Test]
+    public async Task RelayListener_WithdrawsByTheExpiryWhenTheGrantArrivesMidSecond()
+    {
+        // The relay grants a reservation until second 6 at 0.9 s and never answers the refresh.
+        ManualTimeProvider clock = new();
+        clock.Advance(TimeSpan.FromSeconds(0.9));
+        ConcurrentQueue<IChannel> reserves = new();
+        ITransportContext transport = RelayListenerContext(clock, reserves);
+
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", CancellationToken.None);
+        await AnswerReserveAsync(reserves, new HopMessage { Type = HopMessage.Types.Type.Status, Status = Status.Ok, Reservation = new Reservation { Expire = 6 } });
+        await UntilAsync(() => Published(transport) && clock.ActiveTimers == 1);
+        clock.Advance(TimeSpan.FromSeconds(5.1));
+
+        await UntilAsync(() => listening.IsCompleted);
+        transport.Received(1).ListenerStopped();
+    }
+
+    [Test]
+    public async Task RelayListener_RefreshDeadlineCoversStreamNegotiation()
+    {
+        ManualTimeProvider clock = new();
+        ConcurrentQueue<IChannel> reserves = new();
+        ITransportContext transport = RelayListenerContext(clock, reserves, stallFrom: 1);
+        TimeSpan refresh = TimeSpan.FromHours(1) - P2pCircuitProtocol.RefreshBeforeExpiry;
+
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", CancellationToken.None);
+        await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
+        await UntilAsync(() => clock.ActiveTimersFor(refresh) == 1);
+        clock.Advance(refresh);
+        await UntilAsync(() => clock.ActiveTimersFor(P2pCircuitProtocol.ReserveTimeout) == 1);
+        clock.Advance(P2pCircuitProtocol.ReserveTimeout);
+
+        await UntilAsync(() => listening.IsCompleted);
+        transport.Received(1).ListenerStopped();
+    }
+
+    /// <summary>
+    /// A transport context whose relay session queues the relay's end of every hop stream the listener opens.
+    /// Hop streams from number <paramref name="stallFrom"/> on never finish negotiating.
+    /// </summary>
+    private static ITransportContext RelayListenerContext(TimeProvider clock, ConcurrentQueue<IChannel> reserves, int stallFrom = int.MaxValue)
     {
         ISessionContext relaySession = Substitute.For<ISessionContext>();
         relaySession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(1) });
         ISession relay = Substitute.For<ISession>();
+        int streams = 0;
         relay.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
+            if (streams++ >= stallFrom) return Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
             Channel hop = new();
             reserves.Enqueue(hop.Reverse);
             return call.Arg<ISessionProtocol>().DialAsync(hop, relaySession);
@@ -498,6 +540,9 @@ public class RelayE2eTests
         transport.Peer.DialAsync(Arg.Any<Multiaddress>(), Arg.Any<CancellationToken>()).Returns(relay);
         return transport;
     }
+
+    private static bool Published(ITransportContext transport)
+        => transport.ReceivedCalls().Any(call => call.GetMethodInfo().Name == nameof(ITransportContext.ListenerReady));
 
     private static HopMessage Reserved(TimeProvider clock, TimeSpan validFor) => new()
     {

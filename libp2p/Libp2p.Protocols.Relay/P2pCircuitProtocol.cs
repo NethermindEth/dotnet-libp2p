@@ -89,24 +89,27 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
     private async Task KeepReservationAsync(ITransportContext context, Multiaddress relayAddr, PeerId relay, CancellationToken token)
     {
         Multiaddress circuitAddr = relayAddr.Encapsulate($"/p2p-circuit/p2p/{context.Peer.Identity.PeerId}");
-        TimeSpan timeout = ReserveTimeout;
         ISession? session = null;
         try
         {
             session = await context.Peer.DialAsync(relayAddr, token).ConfigureAwait(false);
             using CancellationTokenSource connected = CancellationTokenSource.CreateLinkedTokenSource(token, session.Closed);
+            DateTimeOffset deadline = context.Clock.GetUtcNow() + ReserveTimeout;
             while (true)
             {
-                HopReserve reserve = new(context.Clock, timeout);
-                await session.DialAsync(reserve, connected.Token).ConfigureAwait(false);
+                DateTimeOffset expiry = await ReserveAsync(session, relay, context.Clock, deadline, connected.Token).ConfigureAwait(false);
                 context.ListenerReady(circuitAddr);
-                _logger?.LogDebug("Reserved a slot at relay {Relay}", relay);
+                _logger?.LogDebug("Reserved a slot at relay {Relay} until {Expiry}", relay, expiry);
 
-                // Refresh two minutes before expiry, or halfway to a shorter one, and give up on the refresh once the reservation expires.
-                TimeSpan remaining = reserve.Remaining;
+                // Refresh two minutes before expiry, or halfway to a shorter one, and at least hourly.
+                TimeSpan remaining = expiry - context.Clock.GetUtcNow();
                 TimeSpan delay = remaining > 2 * RefreshBeforeExpiry ? remaining - RefreshBeforeExpiry : remaining / 2;
-                timeout = remaining - delay < ReserveTimeout ? remaining - delay : ReserveTimeout;
+                delay = delay < TimeSpan.Zero ? TimeSpan.Zero : delay < MaxRefreshInterval ? delay : MaxRefreshInterval;
                 await Task.Delay(delay, context.Clock, connected.Token).ConfigureAwait(false);
+
+                // Give up on the refresh once the reservation expires.
+                deadline = context.Clock.GetUtcNow() + ReserveTimeout;
+                deadline = deadline < expiry ? deadline : expiry;
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -190,12 +193,40 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
         }
     }
 
-    /// <summary>Sends a hop RESERVE and reads the reservation the relay grants.</summary>
-    private sealed class HopReserve(TimeProvider clock, TimeSpan timeout) : ISessionProtocol
+    /// <summary>
+    /// Sends a hop RESERVE and returns when the granted reservation expires. The deadline covers the whole dial,
+    /// stream setup and protocol negotiation included.
+    /// </summary>
+    private static async Task<DateTimeOffset> ReserveAsync(ISession session, PeerId relay, TimeProvider clock, DateTimeOffset deadline, CancellationToken token)
     {
-        /// <summary>Time left until the reservation expires, as of the relay's answer.</summary>
-        /// <remarks>A longer reservation counts as an hour and two minutes, so it is refreshed hourly.</remarks>
-        public TimeSpan Remaining { get; private set; }
+        TimeSpan budget = deadline - clock.GetUtcNow();
+        if (budget <= TimeSpan.Zero)
+        {
+            throw new Libp2pException($"The reservation at relay {relay} expired before it was refreshed");
+        }
+
+        using CancellationTokenSource expiry = new(budget, clock);
+        using CancellationTokenSource dial = CancellationTokenSource.CreateLinkedTokenSource(token, expiry.Token);
+        HopReserve reserve = new(clock, dial.Token);
+        try
+        {
+            await session.DialAsync(reserve, dial.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (expiry.IsCancellationRequested && !token.IsCancellationRequested)
+        {
+            throw new Libp2pException($"Relay {relay} did not answer the reservation in time", ex);
+        }
+
+        return reserve.Expiry;
+    }
+
+    /// <summary>Sends a hop RESERVE and reads the reservation the relay grants.</summary>
+    private sealed class HopReserve(TimeProvider clock, CancellationToken deadline) : ISessionProtocol
+    {
+        private static readonly ulong MaxExpire = (ulong)DateTimeOffset.MaxValue.ToUnixTimeSeconds();
+
+        /// <summary>When the granted reservation expires.</summary>
+        public DateTimeOffset Expiry { get; private set; }
 
         public string Id => RelayHopProtocol.ProtocolId;
 
@@ -203,9 +234,8 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
 
         public async Task DialAsync(IChannel downChannel, ISessionContext context)
         {
-            // Expiry aborts the stream, which ends a write the relay never drains as well as the read.
-            using CancellationTokenSource expiry = new(timeout, clock);
-            using CancellationTokenRegistration abort = expiry.Token.Register(static state => _ = ((IChannel)state!).AbortAsync(), downChannel);
+            // The deadline aborts the stream, which ends a write the relay never drains as well as the read.
+            using CancellationTokenRegistration abort = deadline.Register(static state => _ = ((IChannel)state!).AbortAsync(), downChannel);
             await downChannel.WriteSizeAndProtobufAsync(new HopMessage { Type = HopMessage.Types.Type.Reserve }).ConfigureAwait(false);
             HopMessage response = await downChannel.ReadPrefixedProtobufAsync(HopMessage.Parser).ConfigureAwait(false);
             if (response.Type != HopMessage.Types.Type.Status)
@@ -218,13 +248,14 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
                 throw new CircuitRelayException(response.Status, $"Relay {context.State.RemotePeerId} refused the reservation: {response.Status}");
             }
 
-            ulong now = (ulong)clock.GetUtcNow().ToUnixTimeSeconds();
-            if (response.Reservation is not { } reservation || reservation.Expire <= now)
+            DateTimeOffset expiry = response.Reservation is not { } reservation ? DateTimeOffset.MinValue
+                : reservation.Expire < MaxExpire ? DateTimeOffset.FromUnixTimeSeconds((long)reservation.Expire) : DateTimeOffset.MaxValue;
+            if (expiry <= clock.GetUtcNow())
             {
                 throw new Libp2pException($"Relay {context.State.RemotePeerId} granted a reservation that has already expired");
             }
 
-            Remaining = TimeSpan.FromSeconds(Math.Min(reservation.Expire - now, (ulong)(MaxRefreshInterval + RefreshBeforeExpiry).TotalSeconds));
+            Expiry = expiry;
         }
     }
 }
