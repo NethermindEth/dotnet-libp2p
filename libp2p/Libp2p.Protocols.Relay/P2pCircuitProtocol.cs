@@ -6,6 +6,7 @@ using Microsoft.Extensions.Logging;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols.Relay;
 using Nethermind.Libp2p.Protocols.Relay.Dto;
@@ -19,16 +20,16 @@ namespace Nethermind.Libp2p.Protocols;
 /// stop stream to the target. Both ends then upgrade it with security and a multiplexer, like a TCP connection.
 /// Spec: <see href="https://github.com/libp2p/specs/blob/master/relay/circuit-v2.md#interaction">circuit-v2</see>.
 /// </summary>
-public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITransportProtocol
+public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null, IPeerStore? peerStore = null) : ITransportProtocol
 {
     private static readonly Multiaddress Circuit = "/p2p-circuit";
     private readonly ILogger<P2pCircuitProtocol>? _logger = loggerFactory?.CreateLogger<P2pCircuitProtocol>();
 
-    /// <summary>How long a relay has to answer a RESERVE, as in go-libp2p's client.</summary>
+    /// <summary>How long a relay has to answer a RESERVE: go-libp2p v0.52.0's <c>ReserveTimeout</c> (<see href="https://github.com/libp2p/go-libp2p/blob/v0.52.0/p2p/protocol/circuitv2/client/reservation.go#L19">reservation.go:19</see>).</summary>
     internal static readonly TimeSpan ReserveTimeout = TimeSpan.FromMinutes(1);
-    /// <summary>How long before expiry a reservation is refreshed, as in go-libp2p's AutoRelay.</summary>
+    /// <summary>How long before expiry a reservation is refreshed: go-libp2p v0.52.0 AutoRelay's <c>rsvpExpirationSlack</c> (<see href="https://github.com/libp2p/go-libp2p/blob/v0.52.0/p2p/host/autorelay/relay_finder.go#L39">relay_finder.go:39</see>).</summary>
     internal static readonly TimeSpan RefreshBeforeExpiry = TimeSpan.FromMinutes(2);
-    /// <summary>Longest wait between refreshes, whatever expiry the relay grants. go-libp2p's relay grants one hour.</summary>
+    /// <summary>Longest wait between refreshes, whatever expiry the relay grants. go-libp2p v0.52.0's relay grants one hour (<see href="https://github.com/libp2p/go-libp2p/blob/v0.52.0/p2p/protocol/circuitv2/relay/resources.go#L50">resources.go:50</see>).</summary>
     internal static readonly TimeSpan MaxRefreshInterval = TimeSpan.FromHours(1);
 
     /// <summary>
@@ -52,9 +53,12 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
     /// </summary>
     /// <remarks>
     /// <c>/p2p-circuit</c> has no address of its own, so it reports itself bound without publishing one.
-    /// <c>&lt;relay&gt;/p2p-circuit</c> publishes a circuit through the route it reached the relay by once the relay grants
-    /// the reservation, and refreshes the reservation before it expires. A refused or failed refresh, or a closed
-    /// connection to the relay, withdraws the address and ends the listener, as go-libp2p's AutoRelay drops the relay.
+    /// <c>&lt;relay&gt;/p2p-circuit</c> publishes <c>&lt;relay&gt;/p2p-circuit/p2p/&lt;peer&gt;</c> once the relay grants the
+    /// reservation (see <see cref="PublishedRelayAddress"/>), and refreshes the reservation before it expires. A refused
+    /// or failed refresh, or a closed connection to the relay, withdraws the address and ends the listener. go-libp2p
+    /// v0.52.0's AutoRelay likewise drops a relay whose refresh fails or that disconnects
+    /// (<see href="https://github.com/libp2p/go-libp2p/blob/v0.52.0/p2p/host/autorelay/relay_finder.go#L708">relay_finder.go:708</see>,
+    /// <see href="https://github.com/libp2p/go-libp2p/blob/v0.52.0/p2p/host/autorelay/relay_finder.go#L153">relay_finder.go:153</see>).
     /// Listeners on several routes to the same relay take turns: one holds the reservation, and the next takes over
     /// when it ends.
     /// </remarks>
@@ -132,16 +136,22 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
         try
         {
             session = await DialRelayAsync(context.Peer, relayAddr, relay, token).ConfigureAwait(false);
-            // Publish the route the session took: a /dnsaddr or /p2p-only relay address names no endpoint other peers can dial.
-            Multiaddress route = session.Direction == ConnectionDirection.Outbound ? session.RemoteAddress : relayAddr;
-            Multiaddress circuitAddr = route.Encapsulate($"/p2p-circuit/p2p/{context.Peer.Identity.PeerId}");
+            Multiaddress? circuitAddr = null;
             using CancellationTokenSource connected = CancellationTokenSource.CreateLinkedTokenSource(token, session.Closed);
             DateTimeOffset deadline = context.Clock.GetUtcNow() + ReserveTimeout;
             while (true)
             {
                 DateTimeOffset expiry = await ReserveAsync(session, relay, context.Clock, deadline, connected.Token).ConfigureAwait(false);
-                context.ListenerReady(circuitAddr);
                 _logger?.LogDebug("Reserved a slot at relay {Relay} until {Expiry}", relay, expiry);
+                circuitAddr ??= PublishedRelayAddress(relayAddr, relay, session)?.Encapsulate($"/p2p-circuit/p2p/{context.Peer.Identity.PeerId}");
+                if (circuitAddr is null)
+                {
+                    _logger?.LogDebug("No endpoint of relay {Relay} is known, so no circuit through it is published", relay);
+                }
+                else
+                {
+                    context.ListenerReady(circuitAddr);
+                }
 
                 // Refresh two minutes before expiry, or halfway to a shorter one, and at least hourly.
                 TimeSpan remaining = expiry - context.Clock.GetUtcNow();
@@ -176,6 +186,22 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
         ISession relaySession = await DialRelayAsync(context.Peer, relayAddr, relay, token).ConfigureAwait(false);
         _logger?.LogDebug("Dialing {Target} through relay {Relay}", target, relay);
         await relaySession.DialAsync(new HopConnect(context, target, remoteAddr.Clone()), token).ConfigureAwait(false);
+    }
+
+    /// <summary>The relay address to publish the circuit under, or null when no endpoint of the relay is known.</summary>
+    /// <remarks>
+    /// A listen address that names an endpoint of the relay is published as given. A <c>/dnsaddr</c> or <c>/p2p</c>-only
+    /// address names none other peers could use, so it is replaced by the endpoint this peer dialed the relay at, or,
+    /// when the relay opened the session, by an address of the relay from the peer store. A peer store address can
+    /// appear later, so this is tried again at every refresh.
+    /// </remarks>
+    private Multiaddress? PublishedRelayAddress(Multiaddress relayAddr, PeerId relay, ISession session)
+    {
+        if (relayAddr.Protocols.Count > 1 && !relayAddr.Has<DnsAddr>()) return relayAddr;
+        if (session.Direction == ConnectionDirection.Outbound) return session.RemoteAddress;
+        if (peerStore is null || !peerStore.TryGetPeerInfo(relay, out PeerMetadata? info) || info.Addresses is null) return null;
+        Multiaddress? known = info.Addresses.FirstOrDefault(a => a.Protocols.Count > 1 && !a.Has<DnsAddr>() && !a.Has<P2PCircuit>());
+        return known is null || known.Has<P2P>() ? known : known.Encapsulate($"/p2p/{relay}");
     }
 
     /// <summary>Connects to the relay, through the peer store when the address names only the relay's peer id.</summary>

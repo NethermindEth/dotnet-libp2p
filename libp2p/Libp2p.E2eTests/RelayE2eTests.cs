@@ -415,10 +415,10 @@ public class RelayE2eTests
         ITransportContext transport = RelayListenerContext(clock, reserves);
         TimeSpan refresh = TimeSpan.FromHours(1) - P2pCircuitProtocol.RefreshBeforeExpiry;
 
-        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", CancellationToken.None);
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{RelayEndpoint}/p2p-circuit", CancellationToken.None);
         await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
         await UntilAsync(() => clock.DueTimes.Count(due => due == refresh) == 1);
-        transport.Received(1).ListenerReady(Arg.Is<Multiaddress>(a => a.ToString() == $"{TestPeers.Multiaddr(1)}/p2p-circuit{TestPeers.Multiaddr(2)}"));
+        transport.Received(1).ListenerReady(Arg.Is<Multiaddress>(a => a.ToString() == $"{RelayEndpoint}/p2p-circuit{TestPeers.Multiaddr(2)}"));
 
         clock.Advance(refresh);
         await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
@@ -445,7 +445,7 @@ public class RelayE2eTests
         ITransportContext transport = RelayListenerContext(clock, reserves);
         using CancellationTokenSource stop = new();
 
-        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", stop.Token);
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{RelayEndpoint}/p2p-circuit", stop.Token);
         HopMessage reply = new() { Status = status };
         if (replyType is { } type) reply.Type = type;
         if (expire is { } expireAt) reply.Reservation = new Reservation { Expire = expireAt };
@@ -473,7 +473,7 @@ public class RelayE2eTests
         ConcurrentQueue<IChannel> reserves = new();
         ITransportContext transport = RelayListenerContext(clock, reserves);
 
-        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", CancellationToken.None);
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{RelayEndpoint}/p2p-circuit", CancellationToken.None);
         await NextReserveAsync(reserves);
         await UntilAsync(() => clock.ActiveTimersFor(P2pCircuitProtocol.ReserveTimeout) == 1);
         clock.Advance(P2pCircuitProtocol.ReserveTimeout);
@@ -492,7 +492,7 @@ public class RelayE2eTests
         ConcurrentQueue<IChannel> reserves = new();
         ITransportContext transport = RelayListenerContext(clock, reserves);
 
-        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", CancellationToken.None);
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{RelayEndpoint}/p2p-circuit", CancellationToken.None);
         await AnswerReserveAsync(reserves, new HopMessage { Type = HopMessage.Types.Type.Status, Status = Status.Ok, Reservation = new Reservation { Expire = 6 } });
         await UntilAsync(() => Published(transport) && clock.ActiveTimers == 1);
         clock.Advance(TimeSpan.FromSeconds(5.1));
@@ -509,7 +509,7 @@ public class RelayE2eTests
         ITransportContext transport = RelayListenerContext(clock, reserves, stallFrom: 1);
         TimeSpan refresh = TimeSpan.FromHours(1) - P2pCircuitProtocol.RefreshBeforeExpiry;
 
-        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", CancellationToken.None);
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{RelayEndpoint}/p2p-circuit", CancellationToken.None);
         await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
         await UntilAsync(() => clock.ActiveTimersFor(refresh) == 1);
         clock.Advance(refresh);
@@ -618,11 +618,104 @@ public class RelayE2eTests
         await UntilAsync(() => target.ListenAddressesSnapshot.Where(a => a.Has<P2PCircuit>()).Select(a => a.ToString()).SequenceEqual([second]));
     }
 
+    /// <summary>The relay's literal endpoint in the listener unit tests.</summary>
+    private static Multiaddress RelayEndpoint => $"/ip4/192.0.2.1/tcp/4001{TestPeers.Multiaddr(1)}";
+
+    [TestCase("/ip4/127.0.0.1/tcp/4001")]
+    [TestCase("/ip6/::1/tcp/4001")]
+    [TestCase("/dns4/relay.test/tcp/4001")]
+    public async Task RelayListener_PublishesAGivenRelayEndpointAsGiven(string endpoint)
+    {
+        // The session to the relay came up through another endpoint.
+        ManualTimeProvider clock = new();
+        ConcurrentQueue<IChannel> reserves = new();
+        ITransportContext transport = RelayListenerContext(clock, reserves, $"/ip4/127.0.0.1/tcp/46607{TestPeers.Multiaddr(1)}");
+        using CancellationTokenSource stop = new();
+
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{endpoint}{TestPeers.Multiaddr(1)}/p2p-circuit", stop.Token);
+        await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
+        await UntilAsync(() => Published(transport));
+
+        transport.Received(1).ListenerReady(Arg.Is<Multiaddress>(a => a.ToString() == $"{endpoint}{TestPeers.Multiaddr(1)}/p2p-circuit{TestPeers.Multiaddr(2)}"));
+        stop.Cancel();
+        await listening.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [TestCase("/dnsaddr/relay.test")]
+    [TestCase("")]
+    public async Task RelayListener_PublishesNothingWithoutAnEndpointOfTheRelay(string prefix)
+    {
+        // The relay opened the only session, and nothing else names an endpoint of the relay.
+        ManualTimeProvider clock = new();
+        ConcurrentQueue<IChannel> reserves = new();
+        ITransportContext transport = RelayListenerContext(clock, reserves, $"/ip4/127.0.0.1/tcp/55555{TestPeers.Multiaddr(1)}", direction: ConnectionDirection.Inbound);
+        using CancellationTokenSource stop = new();
+
+        Task listening = new P2pCircuitProtocol().ListenAsync(transport, $"{prefix}{TestPeers.Multiaddr(1)}/p2p-circuit", stop.Token);
+        await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
+        await UntilAsync(() => clock.ActiveTimersFor(TimeSpan.FromHours(1) - P2pCircuitProtocol.RefreshBeforeExpiry) == 1);
+
+        transport.DidNotReceive().ListenerReady(Arg.Any<Multiaddress>());
+        stop.Cancel();
+        await listening.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    public async Task RelayListener_PublishesARelayEndpointFromThePeerStore()
+    {
+        // The relay opened the only session; the peer store also holds a circuit and a /dnsaddr address of the relay.
+        ManualTimeProvider clock = new();
+        ConcurrentQueue<IChannel> reserves = new();
+        ITransportContext transport = RelayListenerContext(clock, reserves, $"/ip4/127.0.0.1/tcp/55555{TestPeers.Multiaddr(1)}", direction: ConnectionDirection.Inbound);
+        PeerStore peerStore = new();
+        peerStore.Discover([$"/ip4/192.0.2.9/tcp/4001/p2p/{TestPeers.PeerId(3)}/p2p-circuit{TestPeers.Multiaddr(1)}", $"/dnsaddr/relay.test{TestPeers.Multiaddr(1)}", RelayEndpoint]);
+        using CancellationTokenSource stop = new();
+
+        Task listening = new P2pCircuitProtocol(peerStore: peerStore).ListenAsync(transport, $"/dnsaddr/relay.test{TestPeers.Multiaddr(1)}/p2p-circuit", stop.Token);
+        await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
+        await UntilAsync(() => Published(transport));
+
+        transport.Received(1).ListenerReady(Arg.Is<Multiaddress>(a => a.ToString() == $"{RelayEndpoint}/p2p-circuit{TestPeers.Multiaddr(2)}"));
+        stop.Cancel();
+        await listening.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    public async Task RelayListener_PublishesTheGivenRelayAddressOverASessionFromAnotherAddress()
+    {
+        await using RelayE2eTestSetup test = new(1);
+        await test.AddPeersAsync(2);
+        (ILocalPeer relay, ILocalPeer target) = (test.Peers[0], test.Peers[1]);
+        await relay.StartListenAsync([Multiaddress.Decode("/ip6/::1/tcp/0")]);
+        await target.DialAsync(relay.ListenAddressesSnapshot.Single(a => a.Has<IP6>()));
+
+        Multiaddress published = await ListenThroughAsync(target, relay);
+
+        Assert.That(published.ToString(), Is.EqualTo(CircuitAddress(relay, target).ToString()));
+    }
+
+    [Test]
+    public async Task RelayListener_PublishesTheRelayAddressFromThePeerStoreWhenTheRelayDialedIn()
+    {
+        await using RelayE2eTestSetup test = new(2);
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await relay.DialAsync(target.ListenAddresses.First());
+        test.PeerStores[2].Discover([relay.ListenAddresses.First()]);
+
+        Multiaddress published = await ListenThroughAsync(target, relay, $"/p2p/{relay.Identity.PeerId}/p2p-circuit");
+
+        Assert.That(published.ToString(), Is.EqualTo(CircuitAddress(relay, target).ToString()));
+        ISession session = await initiator.DialAsync(published).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(await session.DialAsync<IncrementNumberTestProtocol, int, int>(1).WaitAsync(TimeSpan.FromSeconds(10)), Is.EqualTo(2));
+    }
+
     /// <summary>
     /// A transport context whose relay session queues the relay's end of every hop stream the listener opens.
     /// Hop streams from number <paramref name="stallFrom"/> on never finish negotiating.
     /// </summary>
-    private static ITransportContext RelayListenerContext(TimeProvider clock, ConcurrentQueue<IChannel> reserves, Multiaddress? route = null, int stallFrom = int.MaxValue)
+    private static ITransportContext RelayListenerContext(TimeProvider clock, ConcurrentQueue<IChannel> reserves, Multiaddress? route = null,
+        int stallFrom = int.MaxValue, ConnectionDirection direction = ConnectionDirection.Outbound)
     {
         ISessionContext relaySession = Substitute.For<ISessionContext>();
         relaySession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(1) });
@@ -630,7 +723,7 @@ public class RelayE2eTests
         if (route is not null)
         {
             relay.RemoteAddress.Returns(route);
-            relay.Direction.Returns(ConnectionDirection.Outbound);
+            relay.Direction.Returns(direction);
         }
         int streams = 0;
         relay.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>()).Returns(call =>
