@@ -191,28 +191,54 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null, IPeerStore
     /// <summary>The relay address to publish the circuit under, or null when no endpoint of the relay is known.</summary>
     /// <remarks>
     /// A listen address that names an endpoint of the relay is published as given. A <c>/dnsaddr</c> or <c>/p2p</c>-only
-    /// address names none other peers could use, so it is replaced by the endpoint this peer dialed the relay at, or,
-    /// when the relay opened the session, by the most widely reachable address of the relay in the peer store. A peer
-    /// store address can appear later, so this is tried again at every refresh.
+    /// address names none other peers could use, so it is replaced by the most widely reachable of the endpoint this
+    /// peer dialed the relay at and the relay's addresses in the peer store, the dialed endpoint winning a tie. Until a
+    /// circuit is published this is tried again at every refresh, since the peer store can learn an address later.
     /// </remarks>
     private Multiaddress? PublishedRelayAddress(Multiaddress relayAddr, PeerId relay, ISession session)
     {
         if (relayAddr.Protocols.Count > 1 && !relayAddr.Has<DnsAddr>()) return relayAddr;
-        if (session.Direction == ConnectionDirection.Outbound) return session.RemoteAddress;
-        if (peerStore is null || !peerStore.TryGetPeerInfo(relay, out PeerMetadata? info) || info.Addresses is null) return null;
-        Multiaddress? known = info.Addresses
-            .Where(a => a.Protocols.Count > 1 && !a.Has<DnsAddr>() && !a.Has<P2PCircuit>() && !a.IsUnspecified())
-            .OrderBy(Reach)
-            .FirstOrDefault();
+        IEnumerable<Multiaddress> candidates = peerStore is not null && peerStore.TryGetPeerInfo(relay, out PeerMetadata? info) && info.Addresses is not null
+            ? info.Addresses.Where(a => a.Protocols.Count > 1 && !a.Has<DnsAddr>() && !a.Has<P2PCircuit>() && !a.IsUnspecified())
+            : [];
+        if (session.Direction == ConnectionDirection.Outbound) candidates = candidates.Prepend(session.RemoteAddress);
+        Multiaddress? known = candidates.OrderBy(Reach).FirstOrDefault();
         return known is null || known.Has<P2P>() ? known : known.Encapsulate($"/p2p/{relay}");
     }
 
     /// <summary>
-    /// Ranks a relay address by how widely it can be dialed: 0 for a public IP or a host name, 1 for a private IP,
-    /// 2 for loopback, link-local and other special-use IPs. A relay's signed peer record lists all of them.
+    /// Ranks a relay address by how widely it can be dialed: 0 for a public IP or host name, 1 for a private IP or
+    /// private-use host name, 2 for loopback, link-local and other special-use IPs and for localhost and unresolvable
+    /// names. A relay's signed peer record lists all of them.
     /// </summary>
+    /// <remarks>
+    /// Host names follow go-multiaddr v0.16.1's <c>IsPublicAddr</c>
+    /// (<see href="https://github.com/multiformats/go-multiaddr/blob/v0.16.1/net/private.go#L144-L162">private.go:144-162</see>):
+    /// localhost names (<see href="https://github.com/multiformats/go-multiaddr/blob/v0.16.1/net/private.go#L89-L91">:89-91</see>)
+    /// and unresolvable names (<see href="https://github.com/multiformats/go-multiaddr/blob/v0.16.1/net/private.go#L63-L73">:63-73</see>)
+    /// are not public, and neither are private-use names such as <c>.local</c>
+    /// (<see href="https://github.com/multiformats/go-multiaddr/blob/v0.16.1/net/private.go#L75-L87">:75-87</see>), which rank
+    /// with private IPs here.
+    /// </remarks>
     private static int Reach(Multiaddress addr)
-        => addr.GetDirectIPAddress() is null || addr.IsPublicAddressCandidate() ? 0 : addr.IsPrivateAddress() ? 1 : 2;
+    {
+        string? host = addr.Get<DNS>()?.ToString() ?? addr.Get<DNS4>()?.ToString() ?? addr.Get<DNS6>()?.ToString();
+        if (host is not null)
+        {
+            return InDomain(host, LoopbackOrUnresolvableDomains) ? 2 : InDomain(host, PrivateUseDomains) ? 1 : 0;
+        }
+
+        return addr.GetDirectIPAddress() is null || addr.IsPublicAddressCandidate() ? 0 : addr.IsPrivateAddress() ? 1 : 2;
+    }
+
+    private static readonly string[] LoopbackOrUnresolvableDomains = ["localhost", "in-addr.arpa", "ip6.arpa", "invalid"];
+    private static readonly string[] PrivateUseDomains = ["home.arpa", "local", "test"];
+
+    private static bool InDomain(string host, string[] domains)
+    {
+        string name = host.TrimEnd('.');
+        return domains.Any(d => name.Equals(d, StringComparison.OrdinalIgnoreCase) || name.EndsWith($".{d}", StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>Connects to the relay, through the peer store when the address names only the relay's peer id.</summary>
     private static Task<ISession> DialRelayAsync(ILocalPeer peer, Multiaddress relayAddr, PeerId relay, CancellationToken token)
