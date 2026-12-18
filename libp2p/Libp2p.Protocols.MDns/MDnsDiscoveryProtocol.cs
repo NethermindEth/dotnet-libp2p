@@ -147,8 +147,8 @@ public class MDnsDiscoveryProtocol(IPeerStore peerStore, ILoggerFactory? loggerF
                 }
 
                 // Decoded one at a time on purpose. A standard peer advertises every transport it
-                // listens on and this build does not know all of them -- go-libp2p enables
-                // WebTransport by default, and decoding that address throws NotSupportedException.
+                // listens on and this build does not know all of them -- an AutoTLS WebSocket
+                // address (/tls/sni/<name>/ws) throws NotSupportedException.
                 // Decoding the set in one expression would lose the peer's usable TCP and QUIC
                 // addresses along with the one that could not be read.
                 List<Multiaddress> records = DecodeAdvertised(
@@ -479,7 +479,7 @@ public class MDnsDiscoveryProtocol(IPeerStore peerStore, ILoggerFactory? loggerF
     /// The addresses from a peer's TXT strings, decoded one at a time.
     /// <para>
     /// A standard peer advertises every transport it listens on and this build does not know all of
-    /// them -- go-libp2p enables WebTransport by default, and decoding that address throws
+    /// them -- decoding an AutoTLS WebSocket address (<c>/tls/sni/&lt;name&gt;/ws</c>) throws
     /// <see cref="NotSupportedException"/>. Decoding the set in one expression would lose the peer's
     /// usable TCP and QUIC addresses along with the one entry that could not be read.
     /// </para>
