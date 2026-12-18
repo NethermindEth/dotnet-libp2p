@@ -680,6 +680,28 @@ public class RelayE2eTests
         await listening.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
+    [TestCase(new[] { "/ip4/127.0.0.1/tcp/4001", "/ip4/10.0.0.5/tcp/4001", "/ip4/93.184.216.34/tcp/4001" }, "/ip4/93.184.216.34/tcp/4001")]
+    [TestCase(new[] { "/ip4/127.0.0.1/tcp/4001", "/ip4/10.0.0.5/tcp/4001" }, "/ip4/10.0.0.5/tcp/4001")]
+    [TestCase(new[] { "/ip4/0.0.0.0/tcp/4001", "/ip4/127.0.0.1/tcp/4001" }, "/ip4/127.0.0.1/tcp/4001")]
+    public async Task RelayListener_PrefersTheMostReachableRelayAddressInThePeerStore(string[] stored, string expected)
+    {
+        // A relay's signed record lists its loopback and private addresses too; the relay opened the only session.
+        ManualTimeProvider clock = new();
+        ConcurrentQueue<IChannel> reserves = new();
+        ITransportContext transport = RelayListenerContext(clock, reserves, $"/ip4/127.0.0.1/tcp/55555{TestPeers.Multiaddr(1)}", direction: ConnectionDirection.Inbound);
+        PeerStore peerStore = new();
+        peerStore.Discover(stored.Select(a => Multiaddress.Decode($"{a}{TestPeers.Multiaddr(1)}")).ToArray());
+        using CancellationTokenSource stop = new();
+
+        Task listening = new P2pCircuitProtocol(peerStore: peerStore).ListenAsync(transport, $"{TestPeers.Multiaddr(1)}/p2p-circuit", stop.Token);
+        await AnswerReserveAsync(reserves, Reserved(clock, TimeSpan.FromHours(1)));
+        await UntilAsync(() => Published(transport));
+
+        transport.Received(1).ListenerReady(Arg.Is<Multiaddress>(a => a.ToString() == $"{expected}{TestPeers.Multiaddr(1)}/p2p-circuit{TestPeers.Multiaddr(2)}"));
+        stop.Cancel();
+        await listening.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     [Test]
     public async Task RelayListener_PublishesTheGivenRelayAddressOverASessionFromAnotherAddress()
     {

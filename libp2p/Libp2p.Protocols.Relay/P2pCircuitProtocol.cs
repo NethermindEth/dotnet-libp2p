@@ -192,17 +192,27 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null, IPeerStore
     /// <remarks>
     /// A listen address that names an endpoint of the relay is published as given. A <c>/dnsaddr</c> or <c>/p2p</c>-only
     /// address names none other peers could use, so it is replaced by the endpoint this peer dialed the relay at, or,
-    /// when the relay opened the session, by an address of the relay from the peer store. A peer store address can
-    /// appear later, so this is tried again at every refresh.
+    /// when the relay opened the session, by the most widely reachable address of the relay in the peer store. A peer
+    /// store address can appear later, so this is tried again at every refresh.
     /// </remarks>
     private Multiaddress? PublishedRelayAddress(Multiaddress relayAddr, PeerId relay, ISession session)
     {
         if (relayAddr.Protocols.Count > 1 && !relayAddr.Has<DnsAddr>()) return relayAddr;
         if (session.Direction == ConnectionDirection.Outbound) return session.RemoteAddress;
         if (peerStore is null || !peerStore.TryGetPeerInfo(relay, out PeerMetadata? info) || info.Addresses is null) return null;
-        Multiaddress? known = info.Addresses.FirstOrDefault(a => a.Protocols.Count > 1 && !a.Has<DnsAddr>() && !a.Has<P2PCircuit>());
+        Multiaddress? known = info.Addresses
+            .Where(a => a.Protocols.Count > 1 && !a.Has<DnsAddr>() && !a.Has<P2PCircuit>() && !a.IsUnspecified())
+            .OrderBy(Reach)
+            .FirstOrDefault();
         return known is null || known.Has<P2P>() ? known : known.Encapsulate($"/p2p/{relay}");
     }
+
+    /// <summary>
+    /// Ranks a relay address by how widely it can be dialed: 0 for a public IP or a host name, 1 for a private IP,
+    /// 2 for loopback, link-local and other special-use IPs. A relay's signed peer record lists all of them.
+    /// </summary>
+    private static int Reach(Multiaddress addr)
+        => addr.GetDirectIPAddress() is null || addr.IsPublicAddressCandidate() ? 0 : addr.IsPrivateAddress() ? 1 : 2;
 
     /// <summary>Connects to the relay, through the peer store when the address names only the relay's peer id.</summary>
     private static Task<ISession> DialRelayAsync(ILocalPeer peer, Multiaddress relayAddr, PeerId relay, CancellationToken token)
