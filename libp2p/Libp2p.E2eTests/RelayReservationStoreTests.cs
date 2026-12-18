@@ -19,19 +19,20 @@ public class RelayReservationStoreTests
         ulong expiry = (ulong)expiryTime.ToUnixTimeSeconds();
         Clock clock = new(expiryTime.AddSeconds(-1));
         RelayReservationStore store = new(clock);
+        PeerId relay = TestPeers.Identity(1).PeerId;
         PeerId peer = TestPeers.Identity(0).PeerId;
         ISessionContext refreshedSession = Substitute.For<ISessionContext>();
 
-        store.Add(peer, expiry, [], null, Substitute.For<ISessionContext>());
+        store.Add(relay, peer, expiry, [], null, Substitute.For<ISessionContext>());
 
         // Renew after TryGet reads the old entry but before the old entry expires.
         clock.OnRead = () =>
         {
-            store.Add(peer, expiry + 60, [], null, refreshedSession);
+            store.Add(relay, peer, expiry + 60, [], null, refreshedSession);
             clock.UtcNow = expiryTime.AddSeconds(1);
         };
 
-        Assert.That(store.TryGet(peer)?.SessionContext, Is.SameAs(refreshedSession));
+        Assert.That(store.TryGet(relay, peer)?.SessionContext, Is.SameAs(refreshedSession));
     }
 
     private sealed class Clock(DateTimeOffset now) : TimeProvider

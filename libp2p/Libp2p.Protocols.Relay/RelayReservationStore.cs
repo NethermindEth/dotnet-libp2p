@@ -15,7 +15,7 @@ namespace Nethermind.Libp2p.Protocols.Relay;
 /// </summary>
 public class RelayReservationStore : IRelayReservationStore
 {
-    private readonly ConcurrentDictionary<PeerId, ReservationEntry> _reservations = new();
+    private readonly ConcurrentDictionary<(PeerId Relay, PeerId Peer), ReservationEntry> _reservations = new();
     private readonly TimeProvider _clock;
 
     public RelayReservationStore() : this(TimeProvider.System)
@@ -27,14 +27,14 @@ public class RelayReservationStore : IRelayReservationStore
         _clock = clock;
     }
 
-    public void Add(PeerId peer, ulong expireUtcSeconds, IReadOnlyList<byte[]> addrs, byte[]? voucher, ISessionContext sessionContext)
+    public void Add(PeerId relay, PeerId peer, ulong expireUtcSeconds, IReadOnlyList<byte[]> addrs, byte[]? voucher, ISessionContext sessionContext)
     {
-        _reservations[peer] = new ReservationEntry(peer, expireUtcSeconds, addrs, voucher, sessionContext);
+        _reservations[(relay, peer)] = new ReservationEntry(peer, expireUtcSeconds, addrs, voucher, sessionContext);
     }
 
-    public ReservationEntry? TryGet(PeerId peer)
+    public ReservationEntry? TryGet(PeerId relay, PeerId peer)
     {
-        while (_reservations.TryGetValue(peer, out ReservationEntry? entry))
+        while (_reservations.TryGetValue((relay, peer), out ReservationEntry? entry))
         {
             ulong nowUtc = (ulong)_clock.GetUtcNow().ToUnixTimeSeconds();
             if (entry.ExpireUtcSeconds > nowUtc)
@@ -43,7 +43,7 @@ public class RelayReservationStore : IRelayReservationStore
             }
 
             // If the entry changed before removal, retry with the current reservation.
-            if (_reservations.TryRemove(new KeyValuePair<PeerId, ReservationEntry>(peer, entry)))
+            if (_reservations.TryRemove(new KeyValuePair<(PeerId, PeerId), ReservationEntry>((relay, peer), entry)))
             {
                 break;
             }
@@ -52,8 +52,8 @@ public class RelayReservationStore : IRelayReservationStore
         return null;
     }
 
-    public void Remove(PeerId peer)
+    public void Remove(PeerId relay, PeerId peer)
     {
-        _reservations.TryRemove(peer, out _);
+        _reservations.TryRemove((relay, peer), out _);
     }
 }

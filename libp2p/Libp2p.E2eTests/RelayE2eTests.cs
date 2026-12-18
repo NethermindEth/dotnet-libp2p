@@ -101,7 +101,7 @@ public class RelayE2eTests
         IRelayReservationStore reservationStore =
             (IRelayReservationStore)test.ServiceProviders[relayIndex].GetService(typeof(IRelayReservationStore))!;
 
-        ReservationEntry? entry = reservationStore.TryGet(target.Identity.PeerId);
+        ReservationEntry? entry = reservationStore.TryGet(relay.Identity.PeerId, target.Identity.PeerId);
         Assert.That(entry, Is.Not.Null, "Reservation entry should exist for target peer");
 
         // 2. Initiator asks the relay to CONNECT to the reserved target (Hop CONNECT).
@@ -213,9 +213,10 @@ public class RelayE2eTests
         targetSession.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<ISessionProtocol>().DialAsync(stop, targetSession));
         RelayReservationStore reservations = new();
-        reservations.Add(target, ulong.MaxValue, [], null, targetSession);
+        reservations.Add(TestPeers.PeerId(0), target, ulong.MaxValue, [], null, targetSession);
         ISessionContext initiatorSession = Substitute.For<ISessionContext>();
         initiatorSession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(1) });
+        initiatorSession.Peer.Identity.Returns(TestPeers.Identity(0));
         Channel hop = new();
         IChannel initiatorEnd = hop.Reverse;
 
@@ -246,9 +247,10 @@ public class RelayE2eTests
         targetSession.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>())
             .Returns(call => call.Arg<ISessionProtocol>().DialAsync(stop, targetSession));
         RelayReservationStore reservations = new();
-        reservations.Add(target, ulong.MaxValue, [], null, targetSession);
+        reservations.Add(TestPeers.PeerId(0), target, ulong.MaxValue, [], null, targetSession);
         ISessionContext initiatorSession = Substitute.For<ISessionContext>();
         initiatorSession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(1) });
+        initiatorSession.Peer.Identity.Returns(TestPeers.Identity(0));
         Channel hop = new();
         IChannel initiatorEnd = hop.Reverse;
 
@@ -517,6 +519,39 @@ public class RelayE2eTests
         transport.Received(1).ListenerStopped();
     }
 
+    [Test]
+    public async Task Relay_LeavesCircuitAddressesOutOfReservations()
+    {
+        await using RelayE2eTestSetup test = new();
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer otherRelay, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await ListenThroughAsync(otherRelay, relay);
+
+        ISession session = await target.DialAsync(otherRelay.ListenAddresses.First());
+        HopMessage response = await session.DialAsync<RelayHopProtocol, HopMessage, HopMessage>(new HopMessage { Type = HopMessage.Types.Type.Reserve });
+
+        Multiaddress[] addrs = response.Reservation.Addrs.Select(a => Multiaddress.Decode(a.ToByteArray())).ToArray();
+        Assert.That(addrs, Is.Not.Empty);
+        Assert.That(addrs.Where(a => a.Has<P2PCircuit>()), Is.Empty);
+    }
+
+    [Test]
+    public async Task Relays_BuiltFromOneFactory_KeepSeparateReservations()
+    {
+        await using RelayE2eTestSetup test = new(2);
+        await test.AddPeersAsync(3);
+        (ILocalPeer relay, ILocalPeer initiator, ILocalPeer target) = (test.Peers[0], test.Peers[1], test.Peers[2]);
+        await using ILocalPeer sibling = test.ServiceProviders[0].GetRequiredService<IPeerFactory>().Create(TestPeers.Identity(10));
+        await sibling.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")]);
+        await ListenThroughAsync(target, relay);
+        await ListenThroughAsync(target, sibling);
+
+        await initiator.DialAsync(CircuitAddress(relay, target)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        ISession inbound = target.Sessions.Single(s => s.RemotePeerId == initiator.Identity.PeerId);
+        Assert.That(inbound.RemoteAddress.ToString(), Does.Contain($"/p2p/{relay.Identity.PeerId}/p2p-circuit/"));
+    }
+
     /// <summary>
     /// A transport context whose relay session queues the relay's end of every hop stream the listener opens.
     /// Hop streams from number <paramref name="stallFrom"/> on never finish negotiating.
@@ -564,11 +599,15 @@ public class RelayE2eTests
         => await (await NextReserveAsync(reserves)).WriteSizeAndProtobufAsync(reply);
 
     /// <summary>Listens on the relay's circuit and waits until the circuit address is published.</summary>
-    private static async Task<Multiaddress> ListenThroughAsync(ILocalPeer target, ILocalPeer relay)
+    private static Task<Multiaddress> ListenThroughAsync(ILocalPeer target, ILocalPeer relay)
+        => ListenThroughAsync(target, relay, $"{relay.ListenAddresses.First()}/p2p-circuit");
+
+    /// <summary>Listens on the addresses and waits until a circuit through the relay is published.</summary>
+    private static async Task<Multiaddress> ListenThroughAsync(ILocalPeer target, ILocalPeer relay, params Multiaddress[] listenAddrs)
     {
-        await target.StartListenAsync([Multiaddress.Decode($"{relay.ListenAddresses.First()}/p2p-circuit")]);
+        await target.StartListenAsync(listenAddrs);
         Multiaddress? published = null;
-        await UntilAsync(() => (published = target.ListenAddressesSnapshot.FirstOrDefault(a => a.Has<P2PCircuit>())) is not null);
+        await UntilAsync(() => (published = target.ListenAddressesSnapshot.FirstOrDefault(a => a.ToString().Contains($"/p2p/{relay.Identity.PeerId}/p2p-circuit"))) is not null);
         return published!;
     }
 

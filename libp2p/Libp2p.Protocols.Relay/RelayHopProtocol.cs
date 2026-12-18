@@ -80,9 +80,10 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
     private async Task HandleReserveAsync(IChannel channel, ISessionContext context, PeerId peerId)
     {
         ulong expire = (ulong)DateTimeOffset.UtcNow.AddHours(1).ToUnixTimeSeconds();
-        // Relay addrs (without p2p-circuit) so the client can build circuit multiaddrs; spec 2.2.1.
-        byte[][] addrs = context.Peer.ListenAddressesSnapshot.Select(a => a.ToBytes()).ToArray();
-        _reservationStore.Add(peerId, expire, addrs, null, context);
+        // Relay addrs (without p2p-circuit) so the client can build circuit multiaddrs; spec 2.2.1. The relay's own
+        // circuits through other relays are left out: it refuses hop requests that arrive over them.
+        byte[][] addrs = context.Peer.ListenAddressesSnapshot.Where(a => !a.Has<P2PCircuit>()).Select(a => a.ToBytes()).ToArray();
+        _reservationStore.Add(context.Peer.Identity.PeerId, peerId, expire, addrs, null, context);
         _logger?.LogDebug("Hop: RESERVE accepted for peer {PeerId}", peerId);
 
         var response = new HopMessage
@@ -108,7 +109,7 @@ public class RelayHopProtocol : ISessionProtocol<HopMessage, HopMessage>
         }
 
         PeerId targetPeerId = new(request.Peer.Id.ToByteArray());
-        ReservationEntry? entry = _reservationStore.TryGet(targetPeerId);
+        ReservationEntry? entry = _reservationStore.TryGet(context.Peer.Identity.PeerId, targetPeerId);
         if (entry is null)
         {
             _logger?.LogDebug("Hop: CONNECT to {Target} - NO_RESERVATION", targetPeerId);
