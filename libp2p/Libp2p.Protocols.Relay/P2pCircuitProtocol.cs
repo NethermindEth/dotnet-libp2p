@@ -24,8 +24,18 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
     private static readonly Multiaddress Circuit = "/p2p-circuit";
     private readonly ILogger<P2pCircuitProtocol>? _logger = loggerFactory?.CreateLogger<P2pCircuitProtocol>();
 
-    /// <summary>Listeners by local peer: every peer built from the same factory shares this instance.</summary>
-    private readonly ConcurrentDictionary<ILocalPeer, ITransportContext> _listeners = new();
+    /// <summary>How long a relay has to answer a RESERVE, as in go-libp2p's client.</summary>
+    internal static readonly TimeSpan ReserveTimeout = TimeSpan.FromMinutes(1);
+    /// <summary>How long before expiry a reservation is refreshed, as in go-libp2p's AutoRelay.</summary>
+    internal static readonly TimeSpan RefreshBeforeExpiry = TimeSpan.FromMinutes(2);
+    /// <summary>Longest wait between refreshes, whatever expiry the relay grants. go-libp2p's relay grants one hour.</summary>
+    internal static readonly TimeSpan MaxRefreshInterval = TimeSpan.FromHours(1);
+
+    /// <summary>
+    /// Listeners by local peer and relay, with no relay for <c>/p2p-circuit</c>.
+    /// Every peer built from the same factory shares this instance.
+    /// </summary>
+    private readonly ConcurrentDictionary<(ILocalPeer Peer, PeerId? Relay), ITransportContext> _listeners = new();
 
     public string Id => "p2p-circuit";
 
@@ -33,27 +43,84 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
 
     public static bool IsAddressMatch(Multiaddress addr) => addr.Has<P2PCircuit>();
 
-    /// <summary>Accepts the relayed connections that relays open to this peer over the stop protocol.</summary>
+    /// <summary>
+    /// Listens on <c>/p2p-circuit</c> to accept relayed connections through any relay, or on
+    /// <c>&lt;relay&gt;/p2p-circuit</c> to reserve a slot at that relay and accept relayed connections through it.
+    /// </summary>
     /// <remarks>
-    /// The listener has no address of its own, so it reports itself bound without publishing one. A peer is
-    /// reachable at <c>&lt;relay&gt;/p2p-circuit/p2p/&lt;peer&gt;</c> only while it holds a reservation at that relay.
+    /// <c>/p2p-circuit</c> has no address of its own, so it reports itself bound without publishing one.
+    /// <c>&lt;relay&gt;/p2p-circuit</c> publishes <c>&lt;relay&gt;/p2p-circuit/p2p/&lt;peer&gt;</c> once the relay grants the
+    /// reservation, and refreshes the reservation before it expires. A refused or failed refresh, or a closed
+    /// connection to the relay, withdraws the address and ends the listener, as go-libp2p's AutoRelay drops the relay.
     /// </remarks>
     public async Task ListenAsync(ITransportContext context, Multiaddress listenAddr, CancellationToken token)
     {
-        if (!_listeners.TryAdd(context.Peer, context))
+        int circuit = listenAddr.Protocols.FindLastIndex(p => p is P2PCircuit);
+        Multiaddress? relayAddr = circuit == 0 ? null : new Multiaddress().Add(listenAddr.Protocols.Take(circuit).ToArray());
+        PeerId? relay = relayAddr is null ? null
+            : relayAddr.GetPeerId() ?? throw new Libp2pSetupException($"{listenAddr} does not name the relay with /p2p before /p2p-circuit");
+        if (!_listeners.TryAdd((context.Peer, relay), context))
         {
-            throw new Libp2pSetupException($"Peer {context.Peer.Identity.PeerId} already listens on p2p-circuit");
+            throw new Libp2pSetupException(relay is null
+                ? $"Peer {context.Peer.Identity.PeerId} already listens on p2p-circuit"
+                : $"Peer {context.Peer.Identity.PeerId} already listens on p2p-circuit through relay {relay}");
         }
 
         try
         {
             context.ListenerBound(listenAddr);
-            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            if (relayAddr is null)
+            {
+                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            }
+            else
+            {
+                await KeepReservationAsync(context, relayAddr, relay!, token).ConfigureAwait(false);
+            }
         }
         finally
         {
-            _listeners.TryRemove(new KeyValuePair<ILocalPeer, ITransportContext>(context.Peer, context));
+            _listeners.TryRemove(new KeyValuePair<(ILocalPeer, PeerId?), ITransportContext>((context.Peer, relay), context));
             context.ListenerStopped();
+        }
+    }
+
+    /// <summary>Reserves a slot at the relay, publishes the circuit address and refreshes the reservation until the listener stops.</summary>
+    private async Task KeepReservationAsync(ITransportContext context, Multiaddress relayAddr, PeerId relay, CancellationToken token)
+    {
+        Multiaddress circuitAddr = relayAddr.Encapsulate($"/p2p-circuit/p2p/{context.Peer.Identity.PeerId}");
+        TimeSpan timeout = ReserveTimeout;
+        ISession? session = null;
+        try
+        {
+            session = await context.Peer.DialAsync(relayAddr, token).ConfigureAwait(false);
+            using CancellationTokenSource connected = CancellationTokenSource.CreateLinkedTokenSource(token, session.Closed);
+            while (true)
+            {
+                HopReserve reserve = new(context.Clock, timeout);
+                await session.DialAsync(reserve, connected.Token).ConfigureAwait(false);
+                context.ListenerReady(circuitAddr);
+                _logger?.LogDebug("Reserved a slot at relay {Relay}", relay);
+
+                // Refresh two minutes before expiry, or halfway to a shorter one, and give up on the refresh once the reservation expires.
+                TimeSpan remaining = reserve.Remaining;
+                TimeSpan delay = remaining > 2 * RefreshBeforeExpiry ? remaining - RefreshBeforeExpiry : remaining / 2;
+                timeout = remaining - delay < ReserveTimeout ? remaining - delay : ReserveTimeout;
+                await Task.Delay(delay, context.Clock, connected.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+        }
+        catch (Exception ex) when (!token.IsCancellationRequested)
+        {
+            _logger?.LogDebug(ex, "Stopped listening through relay {Relay}", relay);
+            if (ex is OperationCanceledException && session?.Closed.IsCancellationRequested == true)
+            {
+                throw new Libp2pException($"The connection to relay {relay} closed", ex);
+            }
+
+            throw;
         }
     }
 
@@ -69,9 +136,14 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
         await relaySession.DialAsync(new HopConnect(context, target, remoteAddr.Clone()), token).ConfigureAwait(false);
     }
 
-    /// <summary>Creates an inbound relayed connection, or returns null when the peer does not listen on p2p-circuit.</summary>
-    internal INewConnectionContext? CreateInboundConnection(ILocalPeer peer)
-        => _listeners.TryGetValue(peer, out ITransportContext? listener) ? listener.CreateConnection() : null;
+    /// <summary>
+    /// Creates an inbound relayed connection through the relay, or returns null when the peer listens neither on
+    /// that relay's circuit nor on p2p-circuit.
+    /// </summary>
+    internal INewConnectionContext? CreateInboundConnection(ILocalPeer peer, PeerId? relay)
+        => _listeners.TryGetValue((peer, relay), out ITransportContext? listener) || _listeners.TryGetValue((peer, null), out listener)
+            ? listener.CreateConnection()
+            : null;
 
     /// <summary>Runs a relayed connection over a hop or stop stream until the connection ends.</summary>
     internal static async Task RunConnectionAsync(INewConnectionContext connection, IChannel circuit, ISessionContext relay, Multiaddress remoteAddr)
@@ -115,6 +187,44 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
             }
 
             await RunConnectionAsync(transport.CreateConnection(), downChannel, context, remoteAddr).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Sends a hop RESERVE and reads the reservation the relay grants.</summary>
+    private sealed class HopReserve(TimeProvider clock, TimeSpan timeout) : ISessionProtocol
+    {
+        /// <summary>Time left until the reservation expires, as of the relay's answer.</summary>
+        /// <remarks>A longer reservation counts as an hour and two minutes, so it is refreshed hourly.</remarks>
+        public TimeSpan Remaining { get; private set; }
+
+        public string Id => RelayHopProtocol.ProtocolId;
+
+        public Task ListenAsync(IChannel downChannel, ISessionContext context) => throw new NotSupportedException();
+
+        public async Task DialAsync(IChannel downChannel, ISessionContext context)
+        {
+            // Expiry aborts the stream, which ends a write the relay never drains as well as the read.
+            using CancellationTokenSource expiry = new(timeout, clock);
+            using CancellationTokenRegistration abort = expiry.Token.Register(static state => _ = ((IChannel)state!).AbortAsync(), downChannel);
+            await downChannel.WriteSizeAndProtobufAsync(new HopMessage { Type = HopMessage.Types.Type.Reserve }).ConfigureAwait(false);
+            HopMessage response = await downChannel.ReadPrefixedProtobufAsync(HopMessage.Parser).ConfigureAwait(false);
+            if (response.Type != HopMessage.Types.Type.Status)
+            {
+                throw new Libp2pException($"Relay {context.State.RemotePeerId} answered the reservation with a {response.Type} message instead of a status");
+            }
+
+            if (response.Status != Status.Ok)
+            {
+                throw new CircuitRelayException(response.Status, $"Relay {context.State.RemotePeerId} refused the reservation: {response.Status}");
+            }
+
+            ulong now = (ulong)clock.GetUtcNow().ToUnixTimeSeconds();
+            if (response.Reservation is not { } reservation || reservation.Expire <= now)
+            {
+                throw new Libp2pException($"Relay {context.State.RemotePeerId} granted a reservation that has already expired");
+            }
+
+            Remaining = TimeSpan.FromSeconds(Math.Min(reservation.Expire - now, (ulong)(MaxRefreshInterval + RefreshBeforeExpiry).TotalSeconds));
         }
     }
 }

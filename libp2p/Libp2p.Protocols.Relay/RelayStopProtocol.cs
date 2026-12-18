@@ -85,7 +85,7 @@ public class RelayStopProtocol : ISessionProtocol<StopMessage, StopMessage>
     {
         try
         {
-            return context.Peer.GetProtocol<P2pCircuitProtocol>()?.CreateInboundConnection(context.Peer);
+            return context.Peer.GetProtocol<P2pCircuitProtocol>()?.CreateInboundConnection(context.Peer, context.State.RemotePeerId);
         }
         catch (Exception ex)
         {

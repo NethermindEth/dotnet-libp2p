@@ -12,8 +12,10 @@ Dial `<relay address>/p2p/<relay>/p2p-circuit/p2p/<target>` to connect to a targ
 
 To accept relayed connections, listen on `/p2p-circuit`. The default listen addresses include it. The listener publishes no address of its own. Reserve a slot at a relay with a hop `RESERVE` to become reachable through it.
 
+To be reachable through a given relay, listen on `<relay address>/p2p/<relay>/p2p-circuit`. The listener reserves a slot at the relay, publishes `<relay address>/p2p/<relay>/p2p-circuit/p2p/<peer>` in the listen addresses, and accepts relayed connections through that relay. It refreshes the reservation two minutes before it expires. If the relay refuses a refresh, doesn't answer it before the reservation expires (at most a minute), or the connection to the relay closes, the listener withdraws the address and stops. Listen again to reserve again.
+
 As the spec recommends, a relay answers `PERMISSION_DENIED` to hop requests that arrive over a relayed connection.
 
 A relayed connection holds one hop stream and one stop stream for its whole lifetime, so the relay protocols' inbound stream limits also cap concurrent circuits per peer.
 
-Not implemented yet: automatic reservation and refresh, relay-side limits on circuit duration and data, and reservation vouchers.
+Not implemented yet: finding relays automatically, keeping the relay connection from idle eviction, relay-side limits on circuit duration and data, and reservation vouchers.
