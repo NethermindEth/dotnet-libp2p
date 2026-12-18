@@ -32,10 +32,13 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
     internal static readonly TimeSpan MaxRefreshInterval = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// Listeners by local peer and relay, with no relay for <c>/p2p-circuit</c>.
-    /// Every peer built from the same factory shares this instance.
+    /// Listeners that accept relayed connections, by local peer and relay, with no relay for <c>/p2p-circuit</c>.
+    /// For a relay, the listener whose route holds the reservation. Every peer built from the same factory shares this instance.
     /// </summary>
     private readonly ConcurrentDictionary<(ILocalPeer Peer, PeerId? Relay), ITransportContext> _listeners = new();
+
+    /// <summary>Listeners on routes to the same relay, by local peer and relay.</summary>
+    private readonly Dictionary<(ILocalPeer Peer, PeerId Relay), RelayRoutes> _routes = [];
 
     public string Id => "p2p-circuit";
 
@@ -49,38 +52,75 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
     /// </summary>
     /// <remarks>
     /// <c>/p2p-circuit</c> has no address of its own, so it reports itself bound without publishing one.
-    /// <c>&lt;relay&gt;/p2p-circuit</c> publishes <c>&lt;relay&gt;/p2p-circuit/p2p/&lt;peer&gt;</c> once the relay grants the
-    /// reservation, and refreshes the reservation before it expires. A refused or failed refresh, or a closed
+    /// <c>&lt;relay&gt;/p2p-circuit</c> publishes a circuit through the route it reached the relay by once the relay grants
+    /// the reservation, and refreshes the reservation before it expires. A refused or failed refresh, or a closed
     /// connection to the relay, withdraws the address and ends the listener, as go-libp2p's AutoRelay drops the relay.
+    /// Listeners on several routes to the same relay take turns: one holds the reservation, and the next takes over
+    /// when it ends.
     /// </remarks>
     public async Task ListenAsync(ITransportContext context, Multiaddress listenAddr, CancellationToken token)
     {
         int circuit = listenAddr.Protocols.FindLastIndex(p => p is P2PCircuit);
-        Multiaddress? relayAddr = circuit == 0 ? null : new Multiaddress().Add(listenAddr.Protocols.Take(circuit).ToArray());
-        PeerId? relay = relayAddr is null ? null
-            : relayAddr.GetPeerId() ?? throw new Libp2pSetupException($"{listenAddr} does not name the relay with /p2p before /p2p-circuit");
-        if (!_listeners.TryAdd((context.Peer, relay), context))
+        if (circuit == 0)
         {
-            throw new Libp2pSetupException(relay is null
-                ? $"Peer {context.Peer.Identity.PeerId} already listens on p2p-circuit"
-                : $"Peer {context.Peer.Identity.PeerId} already listens on p2p-circuit through relay {relay}");
+            await AcceptThroughAnyRelayAsync(context, listenAddr, token).ConfigureAwait(false);
+            return;
+        }
+
+        Multiaddress relayAddr = new Multiaddress().Add(listenAddr.Protocols.Take(circuit).ToArray());
+        PeerId relay = relayAddr.GetPeerId() ?? throw new Libp2pSetupException($"{listenAddr} does not name the relay with /p2p before /p2p-circuit");
+        (ILocalPeer, PeerId) key = (context.Peer, relay);
+        RelayRoutes routes;
+        lock (_routes)
+        {
+            routes = _routes.TryGetValue(key, out RelayRoutes? existing) ? existing : _routes[key] = new();
+            routes.Listeners++;
         }
 
         try
         {
             context.ListenerBound(listenAddr);
-            if (relayAddr is null)
+            await routes.Turn.WaitAsync(token).ConfigureAwait(false);
+            try
             {
-                await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                _listeners[(context.Peer, relay)] = context;
+                await KeepReservationAsync(context, relayAddr, relay, token).ConfigureAwait(false);
             }
-            else
+            finally
             {
-                await KeepReservationAsync(context, relayAddr, relay!, token).ConfigureAwait(false);
+                _listeners.TryRemove(new KeyValuePair<(ILocalPeer, PeerId?), ITransportContext>((context.Peer, relay), context));
+                routes.Turn.Release();
             }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
         }
         finally
         {
-            _listeners.TryRemove(new KeyValuePair<(ILocalPeer, PeerId?), ITransportContext>((context.Peer, relay), context));
+            lock (_routes)
+            {
+                if (--routes.Listeners == 0) _routes.Remove(key);
+            }
+
+            context.ListenerStopped();
+        }
+    }
+
+    private async Task AcceptThroughAnyRelayAsync(ITransportContext context, Multiaddress listenAddr, CancellationToken token)
+    {
+        if (!_listeners.TryAdd((context.Peer, null), context))
+        {
+            throw new Libp2pSetupException($"Peer {context.Peer.Identity.PeerId} already listens on p2p-circuit");
+        }
+
+        try
+        {
+            context.ListenerBound(listenAddr);
+            await Task.Delay(Timeout.Infinite, token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        finally
+        {
+            _listeners.TryRemove(new KeyValuePair<(ILocalPeer, PeerId?), ITransportContext>((context.Peer, null), context));
             context.ListenerStopped();
         }
     }
@@ -88,11 +128,13 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
     /// <summary>Reserves a slot at the relay, publishes the circuit address and refreshes the reservation until the listener stops.</summary>
     private async Task KeepReservationAsync(ITransportContext context, Multiaddress relayAddr, PeerId relay, CancellationToken token)
     {
-        Multiaddress circuitAddr = relayAddr.Encapsulate($"/p2p-circuit/p2p/{context.Peer.Identity.PeerId}");
         ISession? session = null;
         try
         {
-            session = await context.Peer.DialAsync(relayAddr, token).ConfigureAwait(false);
+            session = await DialRelayAsync(context.Peer, relayAddr, relay, token).ConfigureAwait(false);
+            // Publish the route the session took: a /dnsaddr or /p2p-only relay address names no endpoint other peers can dial.
+            Multiaddress route = session.Direction == ConnectionDirection.Outbound ? session.RemoteAddress : relayAddr;
+            Multiaddress circuitAddr = route.Encapsulate($"/p2p-circuit/p2p/{context.Peer.Identity.PeerId}");
             using CancellationTokenSource connected = CancellationTokenSource.CreateLinkedTokenSource(token, session.Closed);
             DateTimeOffset deadline = context.Clock.GetUtcNow() + ReserveTimeout;
             while (true)
@@ -111,9 +153,6 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
                 deadline = context.Clock.GetUtcNow() + ReserveTimeout;
                 deadline = deadline < expiry ? deadline : expiry;
             }
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested)
-        {
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
@@ -134,10 +173,14 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
         PeerId relay = relayAddr.GetPeerId() ?? throw new Libp2pException($"{remoteAddr} does not name the relay with /p2p before /p2p-circuit");
         PeerId target = remoteAddr.GetPeerId() ?? throw new Libp2pException($"{remoteAddr} does not name the target with /p2p after /p2p-circuit");
 
-        ISession relaySession = await context.Peer.DialAsync(relayAddr, token).ConfigureAwait(false);
+        ISession relaySession = await DialRelayAsync(context.Peer, relayAddr, relay, token).ConfigureAwait(false);
         _logger?.LogDebug("Dialing {Target} through relay {Relay}", target, relay);
         await relaySession.DialAsync(new HopConnect(context, target, remoteAddr.Clone()), token).ConfigureAwait(false);
     }
+
+    /// <summary>Connects to the relay, through the peer store when the address names only the relay's peer id.</summary>
+    private static Task<ISession> DialRelayAsync(ILocalPeer peer, Multiaddress relayAddr, PeerId relay, CancellationToken token)
+        => relayAddr.Protocols.Count == 1 ? peer.DialAsync(relay, token) : peer.DialAsync(relayAddr, token);
 
     /// <summary>
     /// Creates an inbound relayed connection through the relay, or returns null when the peer listens neither on
@@ -191,6 +234,13 @@ public class P2pCircuitProtocol(ILoggerFactory? loggerFactory = null) : ITranspo
 
             await RunConnectionAsync(transport.CreateConnection(), downChannel, context, remoteAddr).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>Listeners on routes to one relay. They take turns holding the reservation.</summary>
+    private sealed class RelayRoutes
+    {
+        public SemaphoreSlim Turn { get; } = new(1, 1);
+        public int Listeners;
     }
 
     /// <summary>
