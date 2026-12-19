@@ -550,16 +550,15 @@ public class MDnsAdvertisementTests
     }
 
     /// <summary>
-    /// A standard peer advertises transports this build cannot decode — go-libp2p enables
-    /// WebTransport by default — and one of those must not cost us the peer's usable addresses.
+    /// A standard peer advertises transports this build cannot decode — an AutoTLS WebSocket
+    /// address, for one — and one of those must not cost us the peer's usable addresses.
     /// </summary>
     [Test]
     public void AnUnreadableAdvertisedAddressDoesNotDiscardThePeer()
     {
-        const string hash = "uEiDDq4_xNyDorZBH3TlGazyJdOWSwvo4PUo5YHFMrvDE8g";
         string[] advertised =
         [
-            $"dnsaddr=/ip4/192.0.2.1/udp/4001/quic-v1/webtransport/certhash/{hash}/p2p/{Peer}",
+            $"dnsaddr=/ip4/192.0.2.1/tcp/4003/tls/sni/192-0-2-1.libp2p.direct/ws/p2p/{Peer}",
             $"dnsaddr=/ip4/192.0.2.1/tcp/4001/p2p/{Peer}",
             $"dnsaddr=/ip4/192.0.2.1/udp/4002/quic-v1/p2p/{Peer}",
             "version=1", // a TXT string that is not an address at all

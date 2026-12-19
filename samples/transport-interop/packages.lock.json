@@ -320,7 +320,7 @@
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[11.0.1, )",
           "Microsoft.Extensions.Logging.Abstractions": "[11.0.1, )",
           "Nethermind.Libp2p.Channels": "[1.0.0, )",
-          "Nethermind.Multiformats.Address": "[1.1.11, )",
+          "Nethermind.Multiformats.Address": "[1.1.14, )",
           "SimpleBase": "[4.0.2, )"
         }
       },
@@ -500,9 +500,9 @@
       },
       "Nethermind.Multiformats.Address": {
         "type": "CentralTransitive",
-        "requested": "[1.1.11, )",
-        "resolved": "1.1.11",
-        "contentHash": "sxbZs8fzrsf+f0mkdCSAQHOC9Up/QNKjl+Tq0KCwewn06mRy2XHDn/u/5t5wdjZ1uDt0sw/awEjc95N78U0qHg==",
+        "requested": "[1.1.14, )",
+        "resolved": "1.1.14",
+        "contentHash": "/EidtOoN5xxpodrtMz35YOKR1FzPXB5Aifdc3eZ35D+ll83mCMs841tKwV7J3b5VO69NmfLuD1TUTvLGzN0S1g==",
         "dependencies": {
           "BinaryEncoding": "1.4.0",
           "Nethermind.Multiformats.Base": "2.0.4",
