@@ -372,7 +372,7 @@ public class GossipsubControlLimitsTests
     }
 
     [Test]
-    public async Task IDontWant_DefersAnnouncementAndForwardingUntilValidationAccepts()
+    public async Task IDontWant_AnnouncesDeferredMessageOnceAndForwardsItOnlyAfterValidationAccepts()
     {
         await using RouterSetup setup = await RouterSetup.Create(new PubsubSettings { HeartbeatInterval = int.MaxValue });
         List<Rpc> senderRpcs = [];
@@ -381,25 +381,36 @@ public class GossipsubControlLimitsTests
         setup.Router.FlushOutboundAsync().GetAwaiter().GetResult();
         setup.SentRpcs.Clear();
         senderRpcs.Clear();
+        int deliveries = 0;
+        setup.Router.OnMessage += (_, _, _) => deliveries++;
 
         Identity author = TestPeers.Identity(4);
         Message message = new Rpc().WithMessages(setup.Topic, 1, author.PeerId.Bytes,
             new byte[1024], author).Publish.Single();
         MessageId messageId = PubsubSettings.ConcatFromAndSeqno(message);
+        ByteString expectedId = ByteString.CopyFrom(messageId.Bytes);
         Message? pending = null;
+        IReadOnlyList<ByteString>? announcedWhenValidationStarted = null;
         TaskCompletionSource validation = new();
         setup.Router.VerifyMessage = (_, _) => MessageValidity.Deferred;
         setup.Router.OnDeferredMessage = (_, received) =>
         {
             pending = received;
+            setup.Router.FlushOutboundAsync().GetAwaiter().GetResult();
+            announcedWhenValidationStarted = GetIdontwantIds(setup.SentRpcs);
             return validation.Task;
         };
 
         setup.Router.OnRpc(sender, new Rpc { Publish = { message } });
+        setup.Router.OnRpc(sender, new Rpc { Publish = { message } });
+        await setup.Router.FlushOutboundAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(GetIdontwantIds(setup.SentRpcs), Is.Empty);
+            Assert.That(announcedWhenValidationStarted, Is.EqualTo(new[] { expectedId }));
+            Assert.That(GetIdontwantIds(setup.SentRpcs), Is.EqualTo(new[] { expectedId }));
+            Assert.That(GetIdontwantIds(senderRpcs), Is.Empty);
             Assert.That(GetPublishedMessages(setup.SentRpcs), Is.Empty);
+            Assert.That(deliveries, Is.Zero);
         });
 
         setup.Router.OnRpc(sender, CreateIhave(setup.Topic, messageId.Bytes, [9]));
@@ -412,15 +423,104 @@ public class GossipsubControlLimitsTests
         await setup.Router.FlushOutboundAsync();
         Assert.Multiple(() =>
         {
-            Assert.That(GetIdontwantIds(setup.SentRpcs), Is.EqualTo(new[] { ByteString.CopyFrom(messageId.Bytes) }));
+            Assert.That(GetIdontwantIds(setup.SentRpcs), Is.EqualTo(new[] { expectedId }));
             Assert.That(GetPublishedMessages(setup.SentRpcs), Is.EqualTo(new[] { message }));
-            Assert.That(setup.SentRpcs.FindIndex(rpc => rpc.Control?.Idontwant.Count > 0),
-                Is.LessThan(setup.SentRpcs.FindIndex(rpc => rpc.Publish.Count > 0)));
+            Assert.That(deliveries, Is.EqualTo(1));
         });
 
         setup.SentRpcs.Clear();
         setup.Router.OnRpc(setup.RemotePeerId, CreateIwant(messageId));
         Assert.That(GetPublishedMessages(setup.SentRpcs), Is.EqualTo(new[] { message }));
+    }
+
+    [Test]
+    public async Task IDontWant_AnnouncesDeferredMessageButNeverForwardsOrDeliversItAfterRejection()
+    {
+        await using RouterSetup setup = await RouterSetup.Create(new PubsubSettings { HeartbeatInterval = int.MaxValue });
+        List<Rpc> senderRpcs = [];
+        PeerId sender = setup.ConnectPeer(3, PubsubRouter.GossipsubProtocolVersionV12, senderRpcs);
+        await setup.Router.Heartbeat();
+        setup.Router.FlushOutboundAsync().GetAwaiter().GetResult();
+        setup.SentRpcs.Clear();
+        int deliveries = 0;
+        setup.Router.OnMessage += (_, _, _) => deliveries++;
+
+        Identity author = TestPeers.Identity(4);
+        Message message = new Rpc().WithMessages(setup.Topic, 1, author.PeerId.Bytes,
+            new byte[1024], author).Publish.Single();
+        MessageId messageId = PubsubSettings.ConcatFromAndSeqno(message);
+        ByteString expectedId = ByteString.CopyFrom(messageId.Bytes);
+        Message? pending = null;
+        TaskCompletionSource validation = new();
+        setup.Router.VerifyMessage = (_, _) => MessageValidity.Deferred;
+        setup.Router.OnDeferredMessage = (_, received) =>
+        {
+            pending = received;
+            return validation.Task;
+        };
+
+        setup.Router.OnRpc(sender, new Rpc { Publish = { message } });
+        await setup.Router.FlushOutboundAsync();
+        Assert.That(GetIdontwantIds(setup.SentRpcs), Is.EqualTo(new[] { expectedId }));
+
+        Assert.That(setup.Router.CompleteValidation(pending!, MessageValidity.Rejected), Is.True);
+        validation.SetResult();
+        setup.Router.OnRpc(setup.RemotePeerId, CreateIwant(messageId));
+        await setup.Router.FlushOutboundAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(GetIdontwantIds(setup.SentRpcs), Is.EqualTo(new[] { expectedId }));
+            Assert.That(GetPublishedMessages(setup.SentRpcs), Is.Empty);
+            Assert.That(deliveries, Is.Zero);
+        });
+    }
+
+    [Test]
+    public async Task IDontWant_DoesNotAnnounceDeferredMessageDroppedByAFullPendingStore()
+    {
+        await using RouterSetup setup = await RouterSetup.Create(new PubsubSettings
+        {
+            HeartbeatInterval = int.MaxValue,
+            MaxPendingValidationMessages = 1,
+        });
+        List<Rpc> senderRpcs = [];
+        PeerId sender = setup.ConnectPeer(3, PubsubRouter.GossipsubProtocolVersionV12, senderRpcs);
+        await setup.Router.Heartbeat();
+        setup.Router.FlushOutboundAsync().GetAwaiter().GetResult();
+        setup.SentRpcs.Clear();
+
+        Identity author = TestPeers.Identity(4);
+        Message first = new Rpc().WithMessages(setup.Topic, 1, author.PeerId.Bytes, new byte[1024], author).Publish.Single();
+        Message second = new Rpc().WithMessages(setup.Topic, 2, author.PeerId.Bytes, new byte[1024], author).Publish.Single();
+        ByteString firstId = ByteString.CopyFrom(PubsubSettings.ConcatFromAndSeqno(first).Bytes);
+        ByteString secondId = ByteString.CopyFrom(PubsubSettings.ConcatFromAndSeqno(second).Bytes);
+        List<Message> pending = [];
+        TaskCompletionSource validation = new();
+        setup.Router.VerifyMessage = (_, _) => MessageValidity.Deferred;
+        setup.Router.OnDeferredMessage = (_, received) =>
+        {
+            pending.Add(received);
+            return validation.Task;
+        };
+
+        setup.Router.OnRpc(sender, new Rpc { Publish = { first } });
+        setup.Router.OnRpc(sender, new Rpc { Publish = { second } });
+        await setup.Router.FlushOutboundAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(setup.Router.PendingValidationCount, Is.EqualTo(1));
+            Assert.That(GetIdontwantIds(setup.SentRpcs), Is.EqualTo(new[] { firstId }));
+        });
+
+        Assert.That(setup.Router.CompleteValidation(pending.Single(), MessageValidity.Ignored), Is.True);
+        setup.Router.OnRpc(sender, new Rpc { Publish = { second } });
+        await setup.Router.FlushOutboundAsync();
+        Assert.Multiple(() =>
+        {
+            Assert.That(pending, Has.Count.EqualTo(2));
+            Assert.That(GetIdontwantIds(setup.SentRpcs), Is.EqualTo(new[] { firstId, secondId }));
+        });
+        validation.SetResult();
     }
 
     [Test]

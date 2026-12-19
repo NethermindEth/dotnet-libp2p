@@ -373,7 +373,6 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
         }
 
         ConcurrentDictionary<PeerId, Rpc> peerMessages = new();
-        Dictionary<PeerId, Rpc> idontwantMessages = [];
         List<(string Topic, PeerId PeerId, byte[] Data)> receivedMessages = [];
         lock (this)
         {
@@ -401,7 +400,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
             switch (validity)
             {
                 case MessageValidity.Accepted:
-                    AcceptMessage(entry.Key, pending.Snapshot, pending.Source, peerMessages, idontwantMessages, receivedMessages);
+                    AcceptMessage(entry.Key, pending.Snapshot, pending.Source, peerMessages, receivedMessages);
                     break;
                 case MessageValidity.Rejected:
                     _limboMessageCache.Add(entry.Key);
@@ -413,7 +412,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
             }
         }
 
-        DispatchMessages(receivedMessages, [], idontwantMessages, peerMessages);
+        DispatchMessages(receivedMessages, [], [], peerMessages);
         return true;
     }
 
@@ -779,6 +778,9 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
                 PendingValidation pending = new(messageId, message, validated, peerId, size) { ExpiresAt = expiresAt };
                 _pendingValidations.Add(messageId, pending);
                 _pendingValidationBytes += size;
+                // Announced once here, before validation starts, so mesh peers stop sending copies
+                // while it runs. Acceptance does not announce it again.
+                AddIdontwantMessages(validated, messageId, peerId, idontwantMessages);
                 deferredMessages.Add(pending);
                 continue;
             }
@@ -788,14 +790,15 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
                 continue;
             }
 
-            AcceptMessage(messageId, validated, peerId, peerMessages, idontwantMessages, receivedMessages);
+            AddIdontwantMessages(validated, messageId, peerId, idontwantMessages);
+            AcceptMessage(messageId, validated, peerId, peerMessages, receivedMessages);
         }
 
         return penalized;
     }
 
     private void AcceptMessage(MessageId messageId, Message message, PeerId peerId, ConcurrentDictionary<PeerId, Rpc> peerMessages,
-        Dictionary<PeerId, Rpc> idontwantMessages, List<(string Topic, PeerId PeerId, byte[] Data)> receivedMessages)
+        List<(string Topic, PeerId PeerId, byte[] Data)> receivedMessages)
     {
         if (!IsLocallySubscribed(message.Topic))
         {
@@ -805,7 +808,6 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
         _messageCache.Put(messageId, message);
         _iwantPromises.Fulfill(messageId);
         RecordMessageDelivery(peerId, messageId, message.Topic, true);
-        AddIdontwantMessages(message, messageId, peerId, idontwantMessages);
 
         PeerId author = new(message.From.ToArray());
         receivedMessages.Add((message.Topic, peerId, message.Data.ToByteArray()));
