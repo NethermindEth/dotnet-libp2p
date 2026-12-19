@@ -412,7 +412,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
             }
         }
 
-        DispatchMessages(receivedMessages, [], [], peerMessages);
+        DispatchMessages(receivedMessages, null, null, peerMessages);
         return true;
     }
 
@@ -434,12 +434,15 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
     }
 
     private void DispatchMessages(List<(string Topic, PeerId PeerId, byte[] Data)> receivedMessages,
-        List<(string Topic, PeerId PeerId, PartialMessage Message)> receivedPartialMessages,
-        Dictionary<PeerId, Rpc> idontwantMessages, ConcurrentDictionary<PeerId, Rpc> peerMessages)
+        List<(string Topic, PeerId PeerId, PartialMessage Message)>? receivedPartialMessages,
+        Dictionary<PeerId, Rpc>? idontwantMessages, ConcurrentDictionary<PeerId, Rpc> peerMessages)
     {
-        foreach ((PeerId recipient, Rpc idontwant) in idontwantMessages)
+        if (idontwantMessages is not null)
         {
-            peerState.GetValueOrDefault(recipient)?.Send(idontwant);
+            foreach ((PeerId recipient, Rpc idontwant) in idontwantMessages)
+            {
+                peerState.GetValueOrDefault(recipient)?.Send(idontwant);
+            }
         }
 
         SendSharingPublishedMessages(peerMessages);
@@ -468,6 +471,11 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable
                     LogSubscriberError(ex, topic);
                 }
             }
+        }
+
+        if (receivedPartialMessages is null)
+        {
+            return;
         }
 
         foreach ((string topic, PeerId receivedFrom, PartialMessage message) in receivedPartialMessages)
