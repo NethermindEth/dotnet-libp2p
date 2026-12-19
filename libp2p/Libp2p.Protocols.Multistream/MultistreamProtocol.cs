@@ -55,10 +55,11 @@ public class MultistreamProtocol(ILoggerFactory? loggerFactory = null, TimeProvi
         IProtocol? selectedProtocol = context.UpgradeOptions?.SelectedProtocol;
         if (selectedProtocol is not null)
         {
-            if (!await DialSelectedProtocolOptimistically(channel, selectedProtocol, token))
+            bool? accepted = await DialSelectedProtocolOptimistically(channel, selectedProtocol, token);
+            if (accepted != true)
             {
                 _logger?.LogDebug("Negotiation failed");
-                context.UpgradeOptions?.CompletionSource?.TrySetException(new ChannelClosedException());
+                context.UpgradeOptions?.CompletionSource?.TrySetException(accepted is null ? new ProtocolNotSupportedException(selectedProtocol.Id) : new ChannelClosedException());
                 return;
             }
 
@@ -240,7 +241,8 @@ public class MultistreamProtocol(ILoggerFactory? loggerFactory = null, TimeProvi
         }
     }
 
-    private async Task<bool> DialSelectedProtocolOptimistically(IChannel channel, IProtocol selectedProtocol, CancellationToken token)
+    /// <returns>True when the remote selects the protocol, null when it refuses it with "na", false on any other failure.</returns>
+    private async Task<bool?> DialSelectedProtocolOptimistically(IChannel channel, IProtocol selectedProtocol, CancellationToken token)
     {
         try
         {
@@ -257,7 +259,7 @@ public class MultistreamProtocol(ILoggerFactory? loggerFactory = null, TimeProvi
 
             string selectorLine = await channel.ReadLineAsync(MaxMessageLength, token);
             _logger?.LogTrace("Proposed {Id}, answer: {Answer}", selectedProtocol.Id, selectorLine ?? "(null)");
-            return selectorLine == selectedProtocol.Id;
+            return selectorLine == selectedProtocol.Id ? true : selectorLine == ProtocolNotSupported ? null : false;
         }
         catch (Exception ex) when (ex is FormatException or InvalidDataException)
         {
