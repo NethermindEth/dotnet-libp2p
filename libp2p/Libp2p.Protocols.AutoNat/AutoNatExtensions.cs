@@ -23,6 +23,8 @@ public static class AutoNatExtensions
         }
 
         services.AddPeerService<AutoNatClient>((peer, sp) => new AutoNatClient(peer, sp.GetService<AutoNatV2ClientSettings>(), sp.GetService<TimeProvider>()));
+        // Lets a server dial back with the identity it took the request on; the client service owns it.
+        services.AddPeerService<IRestrictedConnectionAdmission>((peer, _) => ((IPeerServices)peer).GetPeerService<AutoNatClient>()!, ownsInstance: false);
         // go-libp2p dials back from a host without Identify, and may send the nonce after refusing it.
         services.AddPeerService((_, sp) => sp.GetService<IdentifyRefusalGrace>() ?? new IdentifyRefusalGrace(TimeSpan.FromSeconds(5)));
         // Same inbound stream allowance as the built-in protocols.

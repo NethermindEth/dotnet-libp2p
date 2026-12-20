@@ -328,8 +328,17 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
 
         bool initializationStarted = false;
         Session? replaced = null;
+        IDisposable? restrictedLease = null;
         try
         {
+            // Only a duplicate needs it, and it is resolved outside the session lock: creating a peer service can reach
+            // back into the peer.
+            IRestrictedConnectionAdmission? admission = null;
+            if (isListener && _disposal is null && FindSession(remotePeerId) is not null)
+            {
+                try { admission = GetPeerService<IRestrictedConnectionAdmission>(); }
+                catch (ObjectDisposedException) { throw new ChannelClosedException(); }
+            }
             lock (Sessions)
             {
                 if (_disposal is not null) throw new ChannelClosedException();
@@ -343,15 +352,30 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
                     if (existing.Connected.IsCompletedSuccessfully || existing.IsListenerSession || !isListener || !preferListener ||
                         existing.Replacement is { } candidate && CanAwaitSession(candidate))
                     {
-                        session.DuplicateSessionFailure = new SessionExistsException(remotePeerId);
-                        throw session.DuplicateSessionFailure;
+                        // Beside an established session, a restricted connection can still be let in; it never replaces it.
+                        restrictedLease = isListener && existing.Connected.IsCompletedSuccessfully ? admission?.TryAdmit(remotePeerId) : null;
+                        if (restrictedLease is null)
+                        {
+                            session.DuplicateSessionFailure = new SessionExistsException(remotePeerId);
+                            throw session.DuplicateSessionFailure;
+                        }
+                        session.RestrictedProtocols = admission!.Protocols;
                     }
-                    replaced = existing;
+                    else replaced = existing;
                 }
                 if (!session.TryBeginInitialization(isListener)) throw new Libp2pException("Concurrent initialization limit reached.");
                 initializationStarted = true;
                 session.RegisterSession();
                 session.IsListenerSession = isListener;
+                if (restrictedLease is not null)
+                {
+                    // Not one of Sessions: the existing session stays the peer's session with the remote.
+                    if (_disposal is not null || session.ConnectionToken.IsCancellationRequested) throw new ChannelClosedException();
+                    ObserveLateFailure(RunRestrictedConnectionAsync(session, restrictedLease));
+                    restrictedLease = null;
+                    _logger?.LogDebug("Restricted connection with {PeerId} ({Address}) beside its session", remotePeerId, session.RemoteAddress);
+                    return new NewSessionContext(this, session, proto, isListener, null, activitySource, activity, loggerFactory);
+                }
                 if (_disposal is not null || session.ConnectionToken.IsCancellationRequested) throw new ChannelClosedException();
                 if (replaced is null) Sessions.Add(session);
                 else
@@ -368,6 +392,7 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
         }
         catch
         {
+            restrictedLease?.Dispose();
             ObserveLateFailure(initializationStarted ? FinishFailedInitializationAsync(session) : session.DisconnectAsync());
             throw;
         }
@@ -387,6 +412,20 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
         }
         ObserveLateFailure(InitializeSessionAsync(session, initialization));
         return new NewSessionContext(this, session, proto, isListener, null, activitySource, activity, loggerFactory);
+    }
+
+    // A restricted connection is never initialized: it keeps the initialization deadline and allowance until it closes.
+    private static async Task RunRestrictedConnectionAsync(Session session, IDisposable lease)
+    {
+        try
+        {
+            await Task.Delay(Timeout.Infinite, session.ConnectionToken).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+        finally
+        {
+            lease.Dispose();
+            await FinishFailedInitializationAsync(session);
+        }
     }
 
     private async Task InitializeSessionAsync(Session session, Task initialization)
@@ -1171,6 +1210,14 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
             {
                 Cleanup();
                 return Task.FromCanceled(upgradeToken);
+            }
+
+            if (isListener && session.RestrictedProtocols is { } restricted && top.Protocol is ISessionListenerProtocol && !restricted.Contains(top.Id))
+            {
+                _logger?.LogDebug("Inbound stream for {Protocol} refused on a restricted connection", top);
+                _ = downChannel.AbortAsync();
+                Cleanup();
+                return Task.CompletedTask;
             }
 
             if (isListener && top.InboundLimit is { } inboundLimit)

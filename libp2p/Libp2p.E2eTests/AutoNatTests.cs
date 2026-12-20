@@ -102,6 +102,70 @@ public class AutoNatTests
         await ping.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
+    [Test]
+    public async Task DialBackWithTheServersOwnIdentity_CountsBesideTheRequestsSession()
+    {
+        await using ServiceProvider provider = Services();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
+        Identity serverIdentity = new();
+        // Like rust-libp2p, which dials back from the host that took the request.
+        SameIdentityDialBack dialBack = new(blankProvider.GetRequiredService<IPeerFactory>(), serverIdentity);
+        await using ServiceProvider serverProvider = new ServiceCollection()
+            .AddLibp2p(builder => builder.AddProtocol(new AutoNatV2ServerProtocol(dialBack, new AutoNatV2ServerSettings { AllowPrivateAddresses = true })))
+            .BuildServiceProvider();
+        await using ILocalPeer server = serverProvider.GetRequiredService<IPeerFactory>().Create(serverIdentity);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await server.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
+
+        AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
+        // Another probe gets no restricted connection: the first one's is gone with its probe.
+        bool admittedAfter = ((IPeerServices)client).GetPeerService<IRestrictedConnectionAdmission>()!.TryAdmit(serverIdentity.PeerId) is not null;
+        await session.DialAsync<PingProtocol>(deadline.Token);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(result, Is.EqualTo(new AutoNatProbeResult(client.ListenAddresses.Single(), serverIdentity.PeerId, Reachability.Public)));
+            Assert.That(client.Sessions, Is.EqualTo(new[] { session }));
+            Assert.That(session.Closed.IsCancellationRequested, Is.False);
+            Assert.That(admittedAfter, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task ConnectionFromAPeerWithASession_IsRefusedWithoutARunningProbe()
+    {
+        await using ServiceProvider provider = Services();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
+        Identity serverIdentity = new();
+        await using ILocalPeer server = provider.GetRequiredService<IPeerFactory>().Create(serverIdentity);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await server.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
+        await using ILocalPeer twin = blankProvider.GetRequiredService<IPeerFactory>().Create(serverIdentity);
+
+        Exception? failure = null;
+        try
+        {
+            ISession second = await twin.DialAsync(client.ListenAddresses.Single(), deadline.Token);
+            await second.DialAsync(new AutoNatV2DialBackProtocol(), 1ul, deadline.Token);
+        }
+        catch (Exception e) when (!deadline.IsCancellationRequested)
+        {
+            failure = e;
+        }
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(failure, Is.Not.Null);
+            Assert.That(client.Sessions, Is.EqualTo(new[] { session }));
+        }
+    }
+
     // Peers like go-libp2p's dial-back host, which serves no Identify.
     private static ServiceProvider WithoutIdentify() => new ServiceCollection().AddLibp2p<NoIdentifyBuilder>().BuildServiceProvider();
 
@@ -140,6 +204,26 @@ public class AutoNatTests
             catch (Exception) when (!token.IsCancellationRequested)
             {
                 return DialStatus.EDialBackError;
+            }
+        }
+    }
+
+    /// <summary>Dials back from a peer with the server's identity, without Identify.</summary>
+    private sealed class SameIdentityDialBack(IPeerFactory peers, Identity identity) : IAutoNatDialBack
+    {
+        public bool CanDial(Multiaddress addr) => true;
+
+        public async Task<DialStatus> DialBackAsync(PeerId peer, Multiaddress addr, ulong nonce, CancellationToken token)
+        {
+            await using ILocalPeer twin = peers.Create(identity);
+            try
+            {
+                ISession session = await twin.DialAsync(addr.Clone().Add<P2P>(peer.ToString()), token);
+                return await session.DialAsync(new AutoNatV2DialBackProtocol(), nonce, token) ? DialStatus.Ok : DialStatus.EDialBackError;
+            }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                return DialStatus.EDialError;
             }
         }
     }

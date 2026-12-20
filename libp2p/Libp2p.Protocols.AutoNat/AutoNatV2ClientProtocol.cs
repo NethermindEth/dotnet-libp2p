@@ -9,7 +9,8 @@ using ResponseStatus = Nethermind.Libp2p.Protocols.AutoNat.Dto.DialResponse.Type
 namespace Nethermind.Libp2p.Protocols.AutoNat;
 
 /// <summary>Client side of <c>/libp2p/autonat/2/dial-request</c>, dialed by <see cref="AutoNatClient"/> on a server's session.</summary>
-internal sealed class AutoNatV2ClientProtocol : ISessionProtocol<DialRequest, DialResponse>
+/// <param name="onRequestSent">Called with the request's nonce and the state of the connection it goes out on, before it is sent.</param>
+internal sealed class AutoNatV2ClientProtocol(Action<ulong, State?>? onRequestSent = null) : ISessionProtocol<DialRequest, DialResponse>
 {
     private const int MaxMessageSize = 8192;
     // The most a server should ask for; the client resets the stream rather than pay more.
@@ -23,8 +24,9 @@ internal sealed class AutoNatV2ClientProtocol : ISessionProtocol<DialRequest, Di
     public async Task<DialResponse> DialAsync(IChannel channel, ISessionContext context, DialRequest request)
     {
         CancellationToken token = context.UpgradeOptions?.CancellationToken ?? context.Token;
+        onRequestSent?.Invoke(request.Nonce, context.State);
         await channel.WriteSizeAndProtobufAsync(new Message { DialRequest = request }).ConfigureAwait(false);
-        Message message = await channel.ReadPrefixedProtobufAsync(Message.Parser, MaxMessageSize, token).ConfigureAwait(false);
+        Message message = await channel.ReadStrictlyPrefixedProtobufAsync(Message.Parser, MaxMessageSize, token).ConfigureAwait(false);
 
         uint? paidFor = null;
         if (message.MsgCase == Message.MsgOneofCase.DialDataRequest)
@@ -43,7 +45,7 @@ internal sealed class AutoNatV2ClientProtocol : ISessionProtocol<DialRequest, Di
                 await channel.WriteSizeAndProtobufAsync(left >= chunk ? DialData : new Message { DialDataResponse = new DialDataResponse { Data = ByteString.CopyFrom(new byte[left]) } }).ConfigureAwait(false);
             }
 
-            message = await channel.ReadPrefixedProtobufAsync(Message.Parser, MaxMessageSize, token).ConfigureAwait(false);
+            message = await channel.ReadStrictlyPrefixedProtobufAsync(Message.Parser, MaxMessageSize, token).ConfigureAwait(false);
         }
 
         if (message.MsgCase != Message.MsgOneofCase.DialResponse)

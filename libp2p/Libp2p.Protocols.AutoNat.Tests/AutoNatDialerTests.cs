@@ -21,7 +21,7 @@ namespace Nethermind.Libp2p.Protocols.AutoNat.Tests;
 public class AutoNatDialerTests
 {
     [Test]
-    public void DialerAcceptsOnlyIdentifyInbound()
+    public void DialerServesNoInboundApplicationProtocol()
     {
         ProtocolRef transport = new(new StalledTransport());
         ProtocolRef muxer = new(Substitute.For<IConnectionProtocol>());
@@ -40,7 +40,8 @@ public class AutoNatDialerTests
         {
             Assert.That(dialer.DialerStack.TopProtocols, Is.EqualTo(new[] { transport }));
             Assert.That(dialer.DialerStack.Protocols![transport], Is.EqualTo(new[] { muxer }));
-            Assert.That(dialer.DialerStack.Protocols[muxer], Is.EqualTo(new[] { identify }));
+            // Not even Identify, which would advertise the main peer's protocols.
+            Assert.That(dialer.DialerStack.Protocols[muxer], Is.Empty);
             Assert.That(dialer.CanDial("/ip4/8.8.8.8/tcp/4001"), Is.True);
             Assert.That(dialer.CanDial("/ip4/8.8.8.8/udp/4001/quic-v1"), Is.False);
         }
@@ -69,14 +70,14 @@ public class AutoNatDialerTests
         }
     }
 
-    // Whether the OS has a route to the address, as a connecting UDP socket reports it.
+    // Whether the OS has a usable route to the address, as a connecting UDP socket reports it.
     private static bool HasRoute(IPAddress ip)
     {
         try
         {
             using UdpClient udp = new(ip.AddressFamily);
             udp.Connect(ip, 9);
-            return true;
+            return udp.Client.LocalEndPoint is not IPEndPoint { Address.IsIPv6LinkLocal: true };
         }
         catch (SocketException)
         {

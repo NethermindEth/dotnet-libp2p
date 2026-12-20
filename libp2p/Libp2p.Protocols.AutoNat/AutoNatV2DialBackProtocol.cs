@@ -27,7 +27,7 @@ public class AutoNatV2DialBackProtocol(TimeProvider? timeProvider = null) : ISes
     public async Task<bool> DialAsync(IChannel channel, ISessionContext context, ulong nonce)
     {
         await channel.WriteSizeAndProtobufAsync(new DialBack { Nonce = nonce }).ConfigureAwait(false);
-        DialBackResponse response = await channel.ReadPrefixedProtobufAsync(DialBackResponse.Parser, MaxMessageSize, context.UpgradeOptions?.CancellationToken ?? context.Token).ConfigureAwait(false);
+        DialBackResponse response = await channel.ReadStrictlyPrefixedProtobufAsync(DialBackResponse.Parser, MaxMessageSize, context.UpgradeOptions?.CancellationToken ?? context.Token).ConfigureAwait(false);
         return response.Status == DialBackResponse.Types.DialBackStatus.Ok;
     }
 
@@ -35,9 +35,9 @@ public class AutoNatV2DialBackProtocol(TimeProvider? timeProvider = null) : ISes
     {
         using CancellationTokenSource timeout = new(ReadTimeout, _timeProvider);
         using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, context.UpgradeOptions?.CancellationToken ?? context.Token);
-        DialBack dialBack = await channel.ReadPrefixedProtobufAsync(DialBack.Parser, MaxMessageSize, linked.Token).ConfigureAwait(false);
+        DialBack dialBack = await channel.ReadStrictlyPrefixedProtobufAsync(DialBack.Parser, MaxMessageSize, linked.Token).ConfigureAwait(false);
 
-        if ((context.Peer as IPeerServices)?.GetPeerService<AutoNatClient>()?.TryCompleteDialBack(dialBack.Nonce, context.State.LocalAddress) != true)
+        if ((context.Peer as IPeerServices)?.GetPeerService<AutoNatClient>()?.TryCompleteDialBack(dialBack.Nonce, context.State.LocalAddress, context.State) != true)
         {
             throw new InvalidDataException("AutoNAT v2 dial back with a nonce no probe is waiting for");
         }
