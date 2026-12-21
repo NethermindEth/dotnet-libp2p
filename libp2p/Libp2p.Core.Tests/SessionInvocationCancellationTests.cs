@@ -68,6 +68,81 @@ internal class SessionInvocationCancellationTests
     }
 
     [Test]
+    public async Task DialRequestsWaitWithoutHoldingAThread()
+    {
+        Probe protocol = new();
+        ProtocolRef parent = new(protocol);
+        await using LocalPeer peer = CreatePeer(parent, protocol);
+        LocalPeer.Session session = new(peer);
+        using INewSessionContext context = new Context.NewSessionContext(peer, session, parent, false, null, null, null);
+        await using IAsyncEnumerator<UpgradeOptions> requests = context.DialRequestsAsync.GetAsyncEnumerator();
+        Task dial = Task.CompletedTask;
+        try
+        {
+            // A muxer reads this for the life of the connection. A blocking read would keep the thread here.
+            ValueTask<bool> next = default;
+            Thread reader = new(() => next = requests.MoveNextAsync()) { IsBackground = true };
+            reader.Start();
+            Assert.That(reader.Join(Timeout), Is.True, "Reading an empty queue must return the thread.");
+            Assert.That(next.IsCompleted, Is.False);
+
+            dial = session.DialAsync(protocol);
+            Assert.That(await next.AsTask().WaitAsync(Timeout), Is.True);
+            Assert.That(requests.Current.SelectedProtocol, Is.SameAs(protocol));
+
+            ValueTask<bool> afterDisconnect = requests.MoveNextAsync();
+            Assert.That(afterDisconnect.IsCompleted, Is.False);
+            await session.DisconnectAsync();
+            OperationCanceledException? failure = Assert.CatchAsync<OperationCanceledException>(
+                async () => await afterDisconnect.AsTask().WaitAsync(Timeout));
+            Assert.That(failure!.CancellationToken, Is.EqualTo(session.Closed));
+        }
+        finally
+        {
+            await session.DisconnectAsync();
+            await dial.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    [Test]
+    public async Task ObsoleteDialRequestsWorkOnAThreadWithASynchronizationContext()
+    {
+        Probe protocol = new();
+        ProtocolRef parent = new(protocol);
+        await using LocalPeer peer = CreatePeer(parent, protocol);
+        LocalPeer.Session session = new(peer);
+        using INewSessionContext context = new Context.NewSessionContext(peer, session, parent, false, null, null, null);
+        UpgradeOptions? taken = null;
+        // Like a UI thread: callbacks posted to its context never run while it is blocked here.
+        Thread reader = new(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new NeverRunsContext());
+#pragma warning disable CS0618
+            taken = context.DialRequests.First();
+#pragma warning restore CS0618
+        })
+        { IsBackground = true };
+        reader.Start();
+        while ((reader.ThreadState & (System.Threading.ThreadState.WaitSleepJoin | System.Threading.ThreadState.Stopped)) == 0) Thread.Yield();
+        Task dial = session.DialAsync(protocol);
+        try
+        {
+            Assert.That(reader.Join(Timeout), Is.True, "The blocked reader must still receive the request.");
+            Assert.That(taken?.SelectedProtocol, Is.SameAs(protocol));
+        }
+        finally
+        {
+            await session.DisconnectAsync();
+            await dial.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    private sealed class NeverRunsContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback d, object? state) { }
+    }
+
+    [Test]
     public async Task ConcurrentDialsCannotEnqueueAfterDisconnect()
     {
         Probe protocol = new();

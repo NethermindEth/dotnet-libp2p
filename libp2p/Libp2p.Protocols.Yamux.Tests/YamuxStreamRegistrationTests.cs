@@ -240,7 +240,7 @@ public class YamuxStreamRegistrationTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer-slow-upgrade");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = slowProtocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = slowProtocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([slowProtocol]);
         TestChannel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(_ =>
@@ -327,7 +327,7 @@ public class YamuxStreamRegistrationTests
         {
             requests.Add(new UpgradeOptions { SelectedProtocol = protocol });
         }
-        session.DialRequests.Returns(requests);
+        session.DialRequestsAsync.Returns(requests.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         List<TestChannel> ups = [];
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(_ =>

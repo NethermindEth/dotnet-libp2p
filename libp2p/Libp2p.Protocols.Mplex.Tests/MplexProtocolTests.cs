@@ -1104,7 +1104,7 @@ internal class MplexProtocolTests
         private readonly TestChannel _transport = new();
         private readonly CancellationTokenSource _sessionStop = new();
         private readonly CancellationTokenSource _deadline = new(TimeSpan.FromSeconds(10));
-        private readonly BlockingCollection<UpgradeOptions> _requests = new();
+        private readonly System.Threading.Channels.Channel<UpgradeOptions> _requests = System.Threading.Channels.Channel.CreateUnbounded<UpgradeOptions>();
         private readonly System.Threading.Channels.Channel<OpenedStream> _opened =
             System.Threading.Channels.Channel.CreateUnbounded<OpenedStream>();
         private readonly ConcurrentBag<IChannel> _applications = [];
@@ -1130,7 +1130,7 @@ internal class MplexProtocolTests
             session.State.Returns(state);
             session.Id.Returns("mplex-test");
             session.Token.Returns(_sessionStop.Token);
-            session.DialRequests.Returns(_requests.GetConsumingEnumerable(_sessionStop.Token));
+            session.DialRequestsAsync.Returns(_requests.Reader.ReadAllAsync(_sessionStop.Token));
             session.When(value => value.Dispose()).Do(_ => CancelSession());
             session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(call => Upgrade(call.ArgAt<UpgradeOptions>(0)));
             context.Upgrade(Arg.Any<UpgradeOptions>()).Returns(call => Upgrade(call.ArgAt<UpgradeOptions>(0)));
@@ -1180,7 +1180,7 @@ internal class MplexProtocolTests
             return barrier;
         }
 
-        public void Enqueue(UpgradeOptions options) => _requests.Add(options);
+        public void Enqueue(UpgradeOptions options) => _requests.Writer.TryWrite(options);
         public void FailNextUpgrade(Exception exception) => _upgradeFailure = exception;
 
         public async Task<OpenedStream> OpenLocalAsync(UpgradeOptions? options = null)
@@ -1282,7 +1282,7 @@ internal class MplexProtocolTests
         public void CancelSession()
         {
             _sessionStop.Cancel();
-            _requests.CompleteAdding();
+            _requests.Writer.TryComplete();
         }
 
         public async Task ObserveCompletionAsync()
@@ -1306,7 +1306,6 @@ internal class MplexProtocolTests
                 await ObserveAtTeardownAsync(task);
             }
 
-            _requests.Dispose();
             _sessionStop.Dispose();
             _deadline.Dispose();
         }

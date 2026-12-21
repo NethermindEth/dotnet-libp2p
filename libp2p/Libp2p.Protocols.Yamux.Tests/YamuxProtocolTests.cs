@@ -40,7 +40,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns(Array.Empty<UpgradeOptions>());
+        session.DialRequestsAsync.Returns(AsyncEnumerable.Empty<UpgradeOptions>());
 
         TokenCountingChannel transport = new();
         Task yamux = new YamuxProtocol().DialAsync(transport, context);
@@ -94,7 +94,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions()]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions() }.ToAsyncEnumerable());
         TestChannel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
 
@@ -207,7 +207,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         TestChannel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
@@ -276,7 +276,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
 
         TestChannel appChannel = new();
@@ -325,7 +325,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
 
         ObservedInboundChannel appChannel = new();
@@ -377,7 +377,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         Channel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
@@ -423,7 +423,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         Channel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
@@ -478,7 +478,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         Channel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
@@ -528,7 +528,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(new TestChannel());
 
@@ -570,7 +570,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([]);
+        session.DialRequestsAsync.Returns(AsyncEnumerable.Empty<UpgradeOptions>());
 
         ManualTimeProvider clock = new();
         BlockingWriteChannel transport = new(1);
@@ -611,7 +611,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         TestChannel wrapped = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(wrapped);
@@ -654,7 +654,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         TestChannel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
@@ -711,7 +711,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         Channel appChannel = new();
         TaskCompletionSource upgraded = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -762,7 +762,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         TestChannel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
@@ -819,7 +819,7 @@ public class YamuxProtocolTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         TestChannel appChannel = new();
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(appChannel);
@@ -936,7 +936,7 @@ public class YamuxProtocolTests
         dialerContext.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         dialerSession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         dialerSession.Id.Returns("dialer");
-        dialerSession.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        dialerSession.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         dialerSession.SubProtocols.Returns([protocol]);
         TestChannel dialerAppChannel = new();
         dialerSession.Upgrade(Arg.Any<UpgradeOptions>()).Returns(dialerAppChannel);
@@ -998,7 +998,7 @@ public class YamuxProtocolTests
         dialerContext.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         dialerSession.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         dialerSession.Id.Returns("dialer");
-        dialerSession.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        dialerSession.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         dialerSession.SubProtocols.Returns([protocol]);
         TestChannel dialerAppChannel = new();
         dialerSession.Upgrade(Arg.Any<UpgradeOptions>()).Returns(dialerAppChannel);
@@ -1063,7 +1063,7 @@ public class YamuxProtocolTests
         dialerSessionContext.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         dialerSessionContext.Id.Returns("dialer");
 
-        dialerSessionContext.DialRequests.Returns([new UpgradeOptions() { SelectedProtocol = proto1 }]);
+        dialerSessionContext.DialRequestsAsync.Returns(new[] { new UpgradeOptions() { SelectedProtocol = proto1 } }.ToAsyncEnumerable());
 
         TestChannel dialerDownChannel = new();
         dialerSessionContext.SubProtocols.Returns([proto1]);
