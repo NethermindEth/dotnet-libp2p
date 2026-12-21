@@ -5,6 +5,7 @@ using Multiformats.Address;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.Metrics;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace Nethermind.Libp2p.Core;
 
@@ -388,10 +389,11 @@ public partial class LocalPeer
 
         internal IEnumerable<UpgradeOptions> GetRequestQueue() => GetRequestQueueAsync().ToBlockingEnumerable();
 
-        internal async IAsyncEnumerable<UpgradeOptions> GetRequestQueueAsync()
+        internal async IAsyncEnumerable<UpgradeOptions> GetRequestQueueAsync([EnumeratorCancellation] CancellationToken token = default)
         {
+            using CancellationTokenSource? linked = token.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(ConnectionToken, token) : null;
             // The obsolete DialRequests blocks on this, so it must not resume on the caller's context.
-            await foreach (UpgradeOptions request in SubDialRequests.Reader.ReadAllAsync(ConnectionToken).ConfigureAwait(false))
+            await foreach (UpgradeOptions request in SubDialRequests.Reader.ReadAllAsync(linked?.Token ?? ConnectionToken).ConfigureAwait(false))
             {
                 if (ConnectionToken.IsCancellationRequested)
                 {

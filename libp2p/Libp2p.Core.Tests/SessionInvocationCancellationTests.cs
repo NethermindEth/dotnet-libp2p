@@ -105,6 +105,36 @@ internal class SessionInvocationCancellationTests
     }
 
     [Test]
+    public async Task DialRequestsAsyncStopsWhenTheReaderCancels()
+    {
+        Probe protocol = new();
+        ProtocolRef parent = new(protocol);
+        await using LocalPeer peer = CreatePeer(parent, protocol);
+        LocalPeer.Session session = new(peer);
+        using INewSessionContext context = new Context.NewSessionContext(peer, session, parent, false, null, null, null);
+        using CancellationTokenSource reader = new();
+        Task<UpgradeOptions> pending = context.DialRequestsAsync.FirstAsync(reader.Token).AsTask();
+        Assert.That(pending.IsCompleted, Is.False);
+
+        reader.Cancel();
+        Assert.CatchAsync<OperationCanceledException>(async () => await pending.WaitAsync(Timeout));
+        Assert.That(session.Closed.IsCancellationRequested, Is.False);
+
+        // The cancelled read took nothing, so the next reader still gets the next request.
+        Task dial = session.DialAsync(protocol);
+        try
+        {
+            UpgradeOptions request = await context.DialRequestsAsync.FirstAsync().AsTask().WaitAsync(Timeout);
+            Assert.That(request.SelectedProtocol, Is.SameAs(protocol));
+        }
+        finally
+        {
+            await session.DisconnectAsync();
+            await dial.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    [Test]
     public async Task ObsoleteDialRequestsWorkOnAThreadWithASynchronizationContext()
     {
         Probe protocol = new();
