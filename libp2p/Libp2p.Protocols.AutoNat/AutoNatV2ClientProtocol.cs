@@ -42,7 +42,7 @@ internal sealed class AutoNatV2ClientProtocol(Action<ulong, State?>? onRequestSe
             for (ulong sent = 0; sent < dataRequest.NumBytes; sent += chunk)
             {
                 ulong left = dataRequest.NumBytes - sent;
-                await channel.WriteSizeAndProtobufAsync(left >= chunk ? DialData : new Message { DialDataResponse = new DialDataResponse { Data = ByteString.CopyFrom(new byte[left]) } }).ConfigureAwait(false);
+                await channel.WriteSizeAndProtobufAsync(left >= chunk ? DialData : new Message { DialDataResponse = new DialDataResponse { Data = UnsafeByteOperations.UnsafeWrap(DialData.DialDataResponse.Data.Memory[..(int)left]) } }).ConfigureAwait(false);
             }
 
             message = await channel.ReadStrictlyPrefixedProtobufAsync(Message.Parser, MaxMessageSize, token).ConfigureAwait(false);

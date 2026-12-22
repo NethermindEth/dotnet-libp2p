@@ -121,16 +121,16 @@ public class AutoNatTests
         ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
 
         AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
-        // Another probe gets no restricted connection: the first one's is gone with its probe.
-        bool admittedAfter = ((IPeerServices)client).GetPeerService<IRestrictedConnectionAdmission>()!.TryAdmit(serverIdentity.PeerId) is not null;
+        // The first dial-back connection is closed by now: the second is let in only if its lease was given back.
+        AutoNatProbeResult? second = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
         await session.DialAsync<PingProtocol>(deadline.Token);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(result, Is.EqualTo(new AutoNatProbeResult(client.ListenAddresses.Single(), serverIdentity.PeerId, Reachability.Public)));
+            Assert.That(second, Is.EqualTo(result));
             Assert.That(client.Sessions, Is.EqualTo(new[] { session }));
             Assert.That(session.Closed.IsCancellationRequested, Is.False);
-            Assert.That(admittedAfter, Is.False);
         }
     }
 
