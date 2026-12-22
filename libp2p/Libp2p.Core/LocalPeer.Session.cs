@@ -328,7 +328,7 @@ public partial class LocalPeer
 
         public Task DisconnectAsync() => DisconnectAsync(SessionCloseReason.LocalDisconnect);
 
-        internal Task DisconnectAsync(SessionCloseReason reason)
+        public Task DisconnectAsync(SessionCloseReason reason)
         {
             bool closeSession;
             bool closeConnection;
@@ -336,7 +336,8 @@ public partial class LocalPeer
             lock (_lifecycleLock)
             {
                 if (_disconnection is not null) return _disconnection.Task;
-                _closeReason = peer.IsDisposing ? SessionCloseReason.PeerShutdown : reason;
+                // A caller can fail on a session already claimed for eviction before the eviction closes it.
+                _closeReason = peer.IsDisposing ? SessionCloseReason.PeerShutdown : _idleEviction ? SessionCloseReason.IdleEviction : reason;
                 _disconnection = disconnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 _pendingDial = null;
                 _deadlineStage = 3;
@@ -349,10 +350,9 @@ public partial class LocalPeer
             Exception? failure = null;
             try
             {
-                // A dial cannot return this session to its recovery watch before readiness.
-                if (closeSession && !IsInitialized && _closeReason == SessionCloseReason.LocalDisconnect
-                    && State.RemotePeerId is { } remotePeerId)
-                    peer.InitializingSessionDisconnected?.Invoke(remotePeerId);
+                // The recovery watch may not have received this session yet, so it cannot rely on the close reason.
+                if (closeSession && _closeReason == SessionCloseReason.LocalDisconnect && State.RemotePeerId is { } remotePeerId)
+                    peer.SessionDisconnectedLocally?.Invoke(remotePeerId);
                 try { connectionTokenSource.Cancel(); }
                 finally
                 {

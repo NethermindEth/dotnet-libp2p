@@ -53,7 +53,7 @@ public class LibP2pKademliaMessageSenderPingTests
         bool alive = await sender.Ping(_node, CancellationToken.None);
 
         Assert.That(alive, Is.False);
-        await _session.Received(1).DisconnectAsync();
+        await _session.Received(1).DisconnectAsync(SessionCloseReason.ConnectionLost);
     }
 
     [Test]
@@ -68,7 +68,7 @@ public class LibP2pKademliaMessageSenderPingTests
         var sender = new LibP2pKademliaMessageSender(_localPeer, operationTimeout: TimeSpan.FromSeconds(30));
 
         Assert.That(async () => await sender.Ping(_node, cts.Token), Throws.InstanceOf<OperationCanceledException>());
-        await _session.DidNotReceive().DisconnectAsync();
+        await _session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     /// <summary>
@@ -98,7 +98,7 @@ public class LibP2pKademliaMessageSenderPingTests
             Assert.That(await second.WaitAsync(TestTimeout), Is.True);
         }
         Assert.That(pings, Is.EqualTo(2), "Each caller must get an answer from a ping it made.");
-        await _session.DidNotReceive().DisconnectAsync();
+        await _session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     /// <summary>One caller giving up must end its own work and leave another caller's alone.</summary>
@@ -151,7 +151,7 @@ public class LibP2pKademliaMessageSenderPingTests
             Assert.That(alive, Is.True);
             Assert.That(attempts, Is.EqualTo(2), "Liveness must come from a ping that actually ran.");
         }
-        await _session.DidNotReceive().DisconnectAsync();
+        await _session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     /// <summary>
@@ -207,7 +207,7 @@ public class LibP2pKademliaMessageSenderPingTests
         bool alive = await sender.Ping(_node, CancellationToken.None).WaitAsync(TestTimeout);
 
         Assert.That(alive, Is.True);
-        await _session.DidNotReceive().DisconnectAsync();
+        await _session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     /// <summary>

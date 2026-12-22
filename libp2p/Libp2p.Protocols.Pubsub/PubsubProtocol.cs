@@ -43,7 +43,7 @@ public abstract class PubsubProtocol : ISessionProtocol
         TaskCompletionSource dialTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         PubsubRouter.PubsubPeer? peer = router.OutboundConnection(context.State.RemoteAddress, Id, dialTcs.Task,
             (bytes, token) => channel.WriteAsync(bytes, token),
-            channel.AbortAsync, context.DisconnectAsync, context.Direction);
+            channel.AbortAsync, () => context.DisconnectAsync(SessionCloseReason.ConnectionLost), context.Direction);
         if (peer is null)
         {
             await channel.AbortAsync();
@@ -71,7 +71,7 @@ public abstract class PubsubProtocol : ISessionProtocol
 
         TaskCompletionSource listTcs = new();
         (CancellationToken token, Action suppressReconnection) = router.InboundConnection(context.State.RemoteAddress, Id, listTcs.Task,
-            () => context.DialAsync(this, router.LifetimeToken), context.DisconnectAsync, context.Direction);
+            () => context.DialAsync(this, router.LifetimeToken), () => context.DisconnectAsync(SessionCloseReason.ConnectionLost), context.Direction);
         CancellationToken channelClosed = channel.CancellationToken;
         using CancellationTokenSource lifetime = CancellationTokenSource.CreateLinkedTokenSource(token, channelClosed, router.Stopped);
         token = lifetime.Token;

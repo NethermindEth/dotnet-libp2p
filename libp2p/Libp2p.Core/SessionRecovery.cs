@@ -76,7 +76,7 @@ internal sealed class SessionRecovery(ILocalPeer peer, SessionRecoveryOptions op
 
             RecoveryRun run = new(peerId, CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, _peerShutdown));
             if (_runs.Count == 0 && peer is LocalPeer local)
-                local.InitializingSessionDisconnected += StopForLocalDisconnect;
+                local.SessionDisconnectedLocally += StopForLocalDisconnect;
             _runs.Add(peerId, run);
             run.Completion = Task.Run(() => RunAsync(run));
             return run;
@@ -165,7 +165,7 @@ internal sealed class SessionRecovery(ILocalPeer peer, SessionRecoveryOptions op
         {
             _runs.Remove(run.PeerId);
             if (_runs.Count == 0 && peer is LocalPeer local)
-                local.InitializingSessionDisconnected -= StopForLocalDisconnect;
+                local.SessionDisconnectedLocally -= StopForLocalDisconnect;
         }
     }
 

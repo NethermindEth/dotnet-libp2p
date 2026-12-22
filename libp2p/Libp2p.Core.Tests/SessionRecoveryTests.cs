@@ -235,6 +235,33 @@ public sealed class SessionRecoveryTests
     }
 
     [Test]
+    public async Task DisconnectingAReadySessionTheWatchHasNotReceivedEndsTheWatch()
+    {
+        TaskCompletionSource lookupStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource releaseLookup = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using Rig rig = new(new SessionRecoveryOptions(selectAddresses: async (_, token) =>
+        {
+            lookupStarted.TrySetResult();
+            await releaseLookup.Task.WaitAsync(token);
+            return [Address(4001)];
+        }));
+        await using IAsyncEnumerator<SessionRecoveryUpdate> watch = Watch(rig.Peer.GetSessionRecovery());
+        Assert.That(await watch.MoveNextAsync(), Is.True);
+        await lookupStarted.Task.WaitAsync(TestToken);
+
+        Task<ISession> dial = rig.Peer.DialAsync([Address(4001)], TestToken);
+        (await rig.Transport.NextAsync()).Accept.TrySetResult();
+        ISession session = await dial.WaitAsync(TestToken);
+        Assert.That(session.IsInitialized, Is.True);
+        await session.DisconnectAsync();
+        releaseLookup.TrySetResult();
+
+        Assert.That((await NextStateAsync(watch, SessionRecoveryState.Stopped)).CloseReason, Is.EqualTo(SessionCloseReason.LocalDisconnect));
+        Assert.That(await watch.MoveNextAsync(), Is.False);
+        Assert.That(rig.Transport.DialCount, Is.EqualTo(1));
+    }
+
+    [Test]
     public async Task PeerShutdownCancelsAnActiveBackoff()
     {
         await using Rig rig = new(new SessionRecoveryOptions(retryDelay: _ => RetryDelay));

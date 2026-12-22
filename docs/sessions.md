@@ -135,10 +135,9 @@ await foreach (SessionRecoveryUpdate update in recovery.WatchAsync(remotePeerId,
         {
             await ready.DialAsync<PingProtocol>(stoppingToken);
         }
-        catch (OperationCanceledException) when (ready.Closed.IsCancellationRequested
-            && !stoppingToken.IsCancellationRequested)
+        catch (Exception) when (!stoppingToken.IsCancellationRequested)
         {
-            // This ping ended with the session.
+            // This ping failed. If its session closed too, the watch reports what follows.
         }
     }
     else if (update.IsTerminal)
@@ -154,7 +153,7 @@ A new watch dials immediately. By default it allows four attempts per outage, re
 
 Pass `SessionRecoveryOptions` to the builder to supply an attempt limit, a retry-delay function, or an address selector. The selector gets the requested peer ID and a cancellation token whenever recovery needs fresh candidates. Return an empty array to try again after backoff. Throwing an exception or returning an address for another peer ends the watch with `Faulted`.
 
-Native sessions publish `CloseReason` before canceling `Closed`. Only `ConnectionLost` triggers recovery. Disconnection through `ISession.DisconnectAsync`, an exception from an `OnConnected` handler, idle eviction, and local peer shutdown end the watch. An explicit disconnect also ends recovery while a registered session is still initializing. The first closure cause stays recorded. Custom sessions must return an initialized session with the requested peer identity and a stable, cancelable `Closed` token. The watch reports `Faulted` if that contract is missing. When providing a close reason, set it before canceling `Closed`. The default `Unknown` reason ends the watch when closure is observed.
+Native sessions publish `CloseReason` before canceling `Closed`. Only `ConnectionLost` triggers recovery. A stream can fail before its session reports closure, so a protocol that gives up on a failed connection closes the session with `DisconnectAsync(SessionCloseReason.ConnectionLost)`. The DHT's liveness probe and pubsub's writer do this. Disconnection through `ISession.DisconnectAsync()`, an exception from an `OnConnected` handler, idle eviction, and local peer shutdown end the watch. An explicit disconnect also ends recovery when the watch has not reported that session yet. The first closure cause stays recorded. Custom sessions must return an initialized session with the requested peer identity and a stable, cancelable `Closed` token. The watch reports `Faulted` if that contract is missing. When providing a close reason, set it before canceling `Closed`. The default `Unknown` reason ends the watch when closure is observed.
 
 Recovery maintains sessions with the lower protocol stack. The application chooses which streams to reopen and which state to restore. A request whose response was lost may already have been processed, so any request retry needs an explicit application policy. Pubsub follows its own connection policy.
 

@@ -85,4 +85,13 @@ public interface ISession
     /// <summary>Requests disconnection of the session.</summary>
     /// <remarks>A native session reports <see cref="SessionCloseReason.LocalDisconnect"/> when this request starts closure.</remarks>
     Task DisconnectAsync();
+
+    /// <summary>Requests disconnection of the session for the given reason.</summary>
+    /// <remarks>
+    /// A protocol that gives up on a session because its connection failed passes
+    /// <see cref="SessionCloseReason.ConnectionLost"/>. Its stream can fail before <see cref="Closed"/> is canceled,
+    /// and <see cref="DisconnectAsync()"/> would then report a deliberate disconnect. The first reported reason stays.
+    /// The default implementation ignores the reason.
+    /// </remarks>
+    Task DisconnectAsync(SessionCloseReason reason) => DisconnectAsync();
 }

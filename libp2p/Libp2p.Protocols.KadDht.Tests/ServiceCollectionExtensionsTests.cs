@@ -193,7 +193,7 @@ public class ServiceCollectionExtensionsTests
             .Returns(Task.FromException(new OperationCanceledException()));
 
         Assert.That(await sender.Ping(node, CancellationToken.None), Is.False);
-        await session.Received().DisconnectAsync();
+        await session.Received().DisconnectAsync(SessionCloseReason.ConnectionLost);
     }
 
     [Test]
