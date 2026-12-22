@@ -180,10 +180,12 @@ public class TlsProtocol : IConnectionProtocol
         }
 
         context.State.RemotePublicKey = remotePublicKey;
+        PeerId remotePeerId = new(remotePublicKey);
+        context.State.AuthenticatedRemotePeerId = remotePeerId;
 
         if (context.State.RemoteAddress is { } remoteAddress && remoteAddress.GetPeerId() is null)
         {
-            remoteAddress.Add(new P2P(new Identity(remotePublicKey).PeerId.ToString()));
+            remoteAddress.Add(new P2P(remotePeerId.ToString()));
         }
     }
 
