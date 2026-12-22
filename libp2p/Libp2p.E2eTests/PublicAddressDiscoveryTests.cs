@@ -326,7 +326,7 @@ public class PublicAddressDiscoveryTests
         {
             RemoteAddress = $"{endpoint}/p2p/{identity.PeerId}",
             RemotePublicKey = identity.PublicKey,
-            IsRemoteIdentityAuthenticated = true
+            AuthenticatedRemotePeerId = identity.PeerId
         });
 
         Channel channel = new();

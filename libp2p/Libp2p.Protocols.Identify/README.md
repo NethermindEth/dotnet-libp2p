@@ -38,7 +38,7 @@ IPAddress? candidate = await peer.GetPublicAddressDiscovery()!.GetCandidateAsync
 Discovery considers other authenticated peers with direct, literal public endpoints.
 Noise, TLS, QUIC and WebRTC direct supply the authentication signal. Plaintext
 only exchanges keys. Custom security and transport protocols can set
-`State.IsRemoteIdentityAuthenticated` after authenticating the remote identity.
+`State.AuthenticatedRemotePeerId` after authenticating the remote identity.
 Reports come from successful ordinary Identify requests. Canceling the stream
 or closing the connection discards its pending report. The collector accepts
 public IPv4 and IPv6 TCP or UDP endpoints and handles the common fixed-length
@@ -49,8 +49,8 @@ IPv4-mapped IPv6 to IPv4 before comparing families.
 Each local peer retains up to 32 reports per IP family for 10 minutes. A valid
 report replaces any previous report from the same peer ID or reporter network
 in that family. A reporter network is a single IPv4 address or an IPv6 /56.
-Two or more independent reports must agree and form a strict majority. This
-heuristic follows Go's approach to grouping observers.
+Two or more independent reports must agree and form a strict majority. Go
+groups observers the same way but needs four of them and no majority.
 [Go observed address manager](https://github.com/libp2p/go-libp2p/blob/e16f35e99a919aaa04ef5ca60811c2ddd59f3e25/p2p/host/observedaddrs/manager.go)
 
 With insufficient agreement, `GetCandidateAsync` returns `null` or calls

@@ -25,16 +25,16 @@ public class IdentifyProtocol : IdentifyProtocolBase, ISessionProtocol<IdentifyR
         _logger?.LogInformation("Dial");
         IdentifyResult result = await ReadAndVerifyIdentity(channel, context);
         State state = context.State;
-        if (!state.IsRemoteIdentityAuthenticated || result.ObservedAddress is not { Length: > 0 } observation) return result;
+        if (state.AuthenticatedRemotePeerId is not { } reporter || result.ObservedAddress is not { Length: > 0 } observation) return result;
 
         CancellationToken connectionToken = context.Token;
         CancellationToken invocationToken = context.UpgradeOptions?.CancellationToken ?? default;
-        if (connectionToken.IsCancellationRequested || invocationToken.IsCancellationRequested || result.PeerId == context.Peer.Identity.PeerId) return result;
+        if (connectionToken.IsCancellationRequested || invocationToken.IsCancellationRequested || reporter == context.Peer.Identity.PeerId) return result;
 
         PublicAddressDiscovery? discovery;
         try { discovery = context.Peer.GetPublicAddressDiscovery(); }
         catch (ObjectDisposedException) { return result; } // The peer can close during Identify.
-        discovery?.Record(result.PeerId, state.RemoteAddress, observation.Span, connectionToken, invocationToken);
+        discovery?.Record(reporter, state.RemoteAddress, observation.Span, connectionToken, invocationToken);
         return result;
     }
 

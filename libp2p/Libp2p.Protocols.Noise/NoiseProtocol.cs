@@ -287,11 +287,11 @@ public class NoiseProtocol : IConnectionProtocol
         }
 
         context.State.RemotePublicKey = remotePublicKey;
+        context.State.AuthenticatedRemotePeerId = remotePeerId;
         if (context.State.RemoteAddress is { } remoteAddress && expectedPeerId is null)
         {
             remoteAddress.Add(new P2P(remotePeerId.ToString()));
         }
-        context.State.IsRemoteIdentityAuthenticated = true;
     }
 
     private static async Task ExchangeData(Transport transport, IChannel downChannel, IChannel upChannel, ILogger? logger, CancellationToken connectionToken)

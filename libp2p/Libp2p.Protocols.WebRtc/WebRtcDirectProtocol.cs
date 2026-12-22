@@ -270,9 +270,9 @@ public class WebRtcDirectProtocol : ITransportProtocol
                 token);
 
             connectionContext.State.RemotePublicKey = remoteKey;
+            connectionContext.State.AuthenticatedRemotePeerId = new(remoteKey);
             connectionContext.State.RemoteAddress = AuthenticatedAddress(
                 endpoint, expectedFingerprint, remoteKey, expectedPeerId);
-            connectionContext.State.IsRemoteIdentityAuthenticated = true;
 
             // Ids are chosen here rather than left to SIPSorcery. RTCDataChannelCollection seeds
             // its counter at ushort.MaxValue - 1 and adds 2 unchecked, so the first id it offers
@@ -582,12 +582,12 @@ public class WebRtcDirectProtocol : ITransportProtocol
                 authenticating.Token);
 
             connectionContext.State.RemotePublicKey = remoteKey;
+            connectionContext.State.AuthenticatedRemotePeerId = new(remoteKey);
 
             // The listener dialled nobody, so there is no expected identity to check against --
             // the one Noise just proved is the only one there has ever been.
             connectionContext.State.RemoteAddress = AuthenticatedAddress(
                 remoteEndPoint, remoteFingerprint, remoteKey, expectedPeerId: null);
-            connectionContext.State.IsRemoteIdentityAuthenticated = true;
 
             await RunSessionAsync(
                 connectionContext,
