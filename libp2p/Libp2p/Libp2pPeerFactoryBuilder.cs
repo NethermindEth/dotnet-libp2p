@@ -22,6 +22,7 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
 
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(IpTcpProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(QuicProtocol))]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(P2pCircuitProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(NoiseProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(YamuxProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(MultistreamProtocol))]
@@ -97,6 +98,9 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
     /// <summary>Relay protocols wired to the other application protocols.</summary>
     protected virtual ProtocolRef[] Relay() => addRelay ? [Get<RelayStopProtocol>(ProtocolLimits.RelayStop), Get<RelayHopProtocol>(ProtocolLimits.RelayHop)] : [];
 
+    /// <summary>Relayed transports, wired through encryption and multiplexing like stream transports.</summary>
+    protected virtual ProtocolRef[] RelayTransports() => addRelay ? [Get<P2pCircuitProtocol>()] : [];
+
     /// <summary>Pubsub application protocols, in negotiation order.</summary>
     protected virtual ProtocolRef[] Pubsub()
     {
@@ -120,12 +124,13 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
         // Ensure transport protocol static methods are preserved for AOT/trimming
         PreserveTransportProtocolMetadata();
 
+        ProtocolRef[] relayTransports = RelayTransports();
         ProtocolRef[] streamTransports = StreamTransports();
         ProtocolRef[] encryption = Encryption();
         ProtocolRef[] muxers = Muxers();
 
         ProtocolRef[] commonAppProtocolSelector = [Get<MultistreamProtocol>()];
-        Connect(streamTransports, [Get<MultistreamProtocol>()], encryption, [Get<MultistreamProtocol>()], muxers, commonAppProtocolSelector);
+        Connect([.. relayTransports, .. streamTransports], [Get<MultistreamProtocol>()], encryption, [Get<MultistreamProtocol>()], muxers, commonAppProtocolSelector);
 
         ProtocolRef[] relay = Relay();
         ProtocolRef[] pubsub = Pubsub();
@@ -139,13 +144,9 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
         ];
         Connect(commonAppProtocolSelector, apps);
 
-        if (relay.Length > 0)
-        {
-            Connect(relay, [Get<MultistreamProtocol>()], apps.Where(a => !relay.Contains(a)).ToArray());
-        }
-
         ProtocolRef[] datagramTransports = DatagramTransports();
         Connect(datagramTransports, commonAppProtocolSelector);
-        return [.. streamTransports, .. datagramTransports];
+        // Relayed transports come first: a relay address also matches the transport used to reach the relay.
+        return [.. relayTransports, .. streamTransports, .. datagramTransports];
     }
 }
