@@ -4,17 +4,18 @@
 using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
 using Multiformats.Address;
+using Multiformats.Address.Protocols;
 using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.TestsBase;
+using Nethermind.Libp2p.Protocols.AutoTls;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Identify.Dto;
 using NSubstitute;
 using NUnit.Framework;
-using System.Collections.ObjectModel;
 
 namespace Libp2p.E2eTests;
 
@@ -41,6 +42,67 @@ public class IdentifyExposureTests
         {
             Assert.That(message.ListenAddrs, Is.EqualTo(new[] { ByteString.CopyFrom(privateIPv4.ToBytes()), ByteString.CopyFrom(privateIPv6.ToBytes()) }));
             Assert.That(record.Addresses.Select(a => a.Multiaddr), Is.EqualTo(listeners.Select(a => ByteString.CopyFrom(a.ToBytes()))));
+        }
+    }
+
+    /// <summary>
+    /// A listener revising its address removes the old one and then adds the new one. Identify
+    /// reading in between must see the revision whole, not the empty list.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IdentifyDoesNotReadAListenAddressHalfwayThroughARevision(bool push)
+    {
+        Multiaddress revised = "/ip4/192.168.1.6/tcp/4001";
+        await using RevisingListener listener = await RevisingListener.StartAsync(TestPeers.Identity(91), "/ip4/192.168.1.5/tcp/4001");
+        ProtocolStackSettings stack = new() { Protocols = [] };
+        ISessionContext context = Substitute.For<ISessionContext>();
+        context.Peer.Returns(listener.Peer);
+        context.State.Returns(new State { RemoteAddress = "/ip4/127.0.0.1/tcp/4001" });
+        Channel channel = new();
+        Task? send = null;
+
+        listener.ReadWhileRevising(revised, () => send = push
+            ? new IdentifyPushProtocol(stack).DialAsync(channel, context, 1)
+            : new IdentifyProtocol(stack).ListenAsync(channel, context));
+        Identify message = await ReceiveAsync(channel, send!);
+
+        Assert.That(message.ListenAddrs, Is.EqualTo(new[] { ByteString.CopyFrom(revised.ToBytes()) }));
+    }
+
+    /// <summary>
+    /// A WSS listener advertises a forge hostname, which carries no IP component at all. Identify
+    /// must pass it through: the expansion treats an address it cannot express as an IPEndPoint as a
+    /// wildcard and substitutes local interfaces, and ListenAddrs is built by round-tripping through
+    /// IPEndPoint, which drops the hostname and the /wss. Either way peers learn endpoints for a
+    /// transport the node is not listening on.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task AForgeHostnameAndItsTransportSurviveIdentify(bool push)
+    {
+        // Built the way a secure WebSocket listener builds what it publishes, so this cannot drift
+        // from the representation actually advertised.
+        PeerId peerId = TestPeers.PeerId(91);
+        Multiaddress forge = AutoTlsDomain.TryGetForgeAddress(
+            Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss").Add<P2P>(peerId.ToString()), peerId)!;
+        Multiaddress plain = "/ip4/192.168.1.5/tcp/4001";
+
+        Assert.That(forge.Has<DNS4>(), Is.True, "the listener no longer publishes a hostname");
+        Assert.That(forge.GetPeerId(), Is.EqualTo(peerId));
+
+        Identify message = await SendAsync(new ProtocolStackSettings { Protocols = [] }, push, forge, plain);
+        PeerRecord record = PeerRecord.Parser.ParseFrom(SignedEnvelope.Parser.ParseFrom(message.SignedPeerRecord).Payload);
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(record.Addresses.Select(a => a.Multiaddr),
+                Does.Contain(ByteString.CopyFrom(forge.ToBytes())),
+                "the signed record lost the forge hostname or its transport");
+            Assert.That(message.ListenAddrs,
+                Does.Contain(ByteString.CopyFrom(forge.ToBytes())),
+                "ListenAddrs lost the forge hostname or its transport");
+            Assert.That(message.ListenAddrs, Does.Contain(ByteString.CopyFrom(plain.ToBytes())));
         }
     }
 
@@ -287,9 +349,16 @@ public class IdentifyExposureTests
         Task send = push
             ? new IdentifyPushProtocol(stack).DialAsync(channel, context, 1)
             : new IdentifyProtocol(stack).ListenAsync(channel, context);
-        Identify message = await channel.Reverse.ReadPrefixedProtobufAsync(Identify.Parser);
+        return await ReceiveAsync(channel, send);
+    }
+
+    /// <summary>Reads the message Identify sent, or throws what it threw instead of waiting for a write that never comes.</summary>
+    private static async Task<Identify> ReceiveAsync(Channel channel, Task send)
+    {
+        Task<Identify> read = channel.Reverse.ReadPrefixedProtobufAsync(Identify.Parser).AsTask();
+        await Task.WhenAny(read, send);
         await send;
-        return message;
+        return await read;
     }
 
     private static ISessionContext SenderContext(Identity identity, params Multiaddress[] listenAddresses)
@@ -297,7 +366,7 @@ public class IdentifyExposureTests
         ISessionContext context = Substitute.For<ISessionContext>();
         ILocalPeer peer = Substitute.For<ILocalPeer>();
         peer.Identity.Returns(identity);
-        peer.ListenAddresses.Returns(new ObservableCollection<Multiaddress>(listenAddresses));
+        peer.ListenAddressesSnapshot.Returns(listenAddresses);
         context.Peer.Returns(peer);
         context.State.Returns(new State { RemoteAddress = "/ip4/127.0.0.1/tcp/4001" });
         return context;

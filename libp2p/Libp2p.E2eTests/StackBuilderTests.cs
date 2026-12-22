@@ -54,8 +54,6 @@ public class StackBuilderTests
         Assert.That(apps.Select(p => p.Id), Is.EqualTo(CoreProtocols.Concat(["/extra", RelayProtocols[0], "/floodsub/1.0.0"])));
         ProtocolRef selector = stack.Protocols[transports[1]].Single();
         Assert.That(stack.Protocols[selector], Is.EqualTo(apps));
-        ProtocolRef relay = apps.Single(p => p.Id == RelayProtocols[0]);
-        Assert.That(Next(stack, stack.Protocols[relay], Selector), Is.EqualTo(apps.Where(p => p != relay)));
     }
 
     [Test]
@@ -85,7 +83,7 @@ public class StackBuilderTests
         builder.Build();
         IProtocolStackSettings stack = provider.GetRequiredService<IProtocolStackSettings>();
         ProtocolRef[] transports = stack.TopProtocols!;
-        string[] streams = (flags & 16) != 0 ? ["ip-tcp", "websocket"] : ["ip-tcp"];
+        string[] streams = [.. ((flags & 2) != 0 ? new[] { "p2p-circuit" } : []), "ip-tcp", .. ((flags & 16) != 0 ? new[] { "websocket" } : [])];
         string[] datagrams = [.. ((flags & 8) != 0 ? new[] { "quic-v1" } : []), .. ((flags & 32) != 0 ? new[] { "webrtc-direct" } : [])];
         Assert.That(transports.Select(p => p.Id), Is.EqualTo(streams.Concat(datagrams)));
 
@@ -101,12 +99,6 @@ public class StackBuilderTests
         foreach (ProtocolRef datagram in transports.Skip(streams.Length))
         {
             Assert.That(stack.Protocols![datagram], Is.EqualTo(selector));
-        }
-        ProtocolRef[] relay = apps.Where(p => RelayProtocols.Contains(p.Id)).ToArray();
-        if (relay.Length > 0)
-        {
-            ProtocolRef[] relaySelector = Next(stack, relay, RelayProtocols);
-            Assert.That(Next(stack, relaySelector, Selector), Is.EqualTo(apps.Except(relay).ToArray()));
         }
     }
 

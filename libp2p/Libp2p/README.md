@@ -9,9 +9,9 @@ Automatic Identify and Push dials use the installed protocol's standard wire
 identifier. Replacements should keep that identifier and implement
 `ISessionProtocol` for Identify or `ISessionProtocol<ulong, ulong>` for Push.
 Omitting either protocol also omits its automatic dials.
-Override `StreamTransports`, `DatagramTransports`, `Encryption`, `Muxers`, `Relay`
-or `Pubsub` to return the protocols offered by that layer, in order.
-Datagram transports connect directly to the application selector; stream
+Override `StreamTransports`, `DatagramTransports`, `RelayTransports`, `Encryption`,
+`Muxers`, `Relay` or `Pubsub` to return the protocols offered by that layer, in order.
+Datagram transports connect directly to the application selector; stream and relay
 transports use security and multiplexing negotiation. An empty transport set
 omits that transport family. An empty security or multiplexer set leaves no
 protocol to negotiate on stream transports.

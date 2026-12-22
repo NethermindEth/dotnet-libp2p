@@ -3,9 +3,9 @@
 
 using Google.Protobuf;
 using Microsoft.Extensions.Logging;
+using Multiformats.Address;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.Relay.Dto;
-using System.Collections.Concurrent;
 
 namespace Nethermind.Libp2p.Protocols;
 
@@ -15,16 +15,16 @@ namespace Nethermind.Libp2p.Protocols;
 /// </summary>
 public class RelayStopProtocol : ISessionProtocol<StopMessage, StopMessage>
 {
+    internal const string ProtocolId = "/libp2p/circuit/relay/0.2.0/stop";
     private static readonly MessageParser<StopMessage> Parser = StopMessage.Parser;
     private readonly ILogger<RelayStopProtocol>? _logger;
-    private readonly ConcurrentDictionary<(string SessionId, PeerId Initiator), IChannel> _pendingBridges = new();
 
     public RelayStopProtocol(ILoggerFactory? loggerFactory = null)
     {
         _logger = loggerFactory?.CreateLogger<RelayStopProtocol>();
     }
 
-    public string Id => "/libp2p/circuit/relay/0.2.0/stop";
+    public string Id => ProtocolId;
 
     public async Task ListenAsync(IChannel channel, ISessionContext context)
     {
@@ -36,9 +36,35 @@ public class RelayStopProtocol : ISessionProtocol<StopMessage, StopMessage>
             return;
         }
 
-        _logger?.LogDebug("Stop Listen: CONNECT from initiator {PeerId}", request.Peer?.Id != null ? Convert.ToHexString(request.Peer.Id.ToByteArray()) : "?");
-        await SendStatusAsync(channel, Status.Ok).ConfigureAwait(false);
-        _logger?.LogDebug("Stop Listen: STATUS OK sent, stream is now relayed connection");
+        if (request.Peer?.Id is null || request.Peer.Id.IsEmpty)
+        {
+            _logger?.LogWarning("Stop Listen: CONNECT with no initiator peer id");
+            await SendStatusAsync(channel, Status.MalformedMessage).ConfigureAwait(false);
+            return;
+        }
+
+        PeerId initiatorPeerId = new(request.Peer.Id.ToByteArray());
+        if (context.State.RemoteAddress is not { } relayAddr || CreateConnection(context) is not { } connection)
+        {
+            _logger?.LogDebug("Stop Listen: not accepting relayed connections, CONNECT from {Initiator} - CONNECTION_FAILED", initiatorPeerId);
+            await SendStatusAsync(channel, Status.ConnectionFailed).ConfigureAwait(false);
+            return;
+        }
+
+        try
+        {
+            await SendStatusAsync(channel, Status.Ok).ConfigureAwait(false);
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+
+        // The stop stream is now the relayed connection.
+        _logger?.LogDebug("Stop Listen: accepted relayed connection from {Initiator}", initiatorPeerId);
+        Multiaddress remoteAddr = relayAddr.Encapsulate($"/p2p-circuit/p2p/{initiatorPeerId}");
+        await P2pCircuitProtocol.RunConnectionAsync(connection, channel, context, remoteAddr).ConfigureAwait(false);
     }
 
     public async Task<StopMessage> DialAsync(IChannel channel, ISessionContext context, StopMessage request)
@@ -52,24 +78,20 @@ public class RelayStopProtocol : ISessionProtocol<StopMessage, StopMessage>
         await channel.WriteSizeAndProtobufAsync(request).ConfigureAwait(false);
         StopMessage response = await channel.ReadPrefixedProtobufAsync(Parser).ConfigureAwait(false);
         _logger?.LogDebug("Stop Dial: received STATUS {Status}", response.Status);
-
-        if (response.Status == Status.Ok && request.Peer?.Id is not null && !request.Peer.Id.IsEmpty)
-        {
-            PeerId initiatorPeerId = new(request.Peer.Id.ToByteArray());
-            var key = (context.Id, initiatorPeerId);
-
-            if (_pendingBridges.TryRemove(key, out IChannel? hopChannel))
-            {
-                _logger?.LogDebug("Stop Dial: starting relay bridge between initiator {Initiator} and session {SessionId}", initiatorPeerId, context.Id);
-                _ = BridgeAsync(hopChannel, channel);
-            }
-            else
-            {
-                _logger?.LogDebug("Stop Dial: no pending bridge found for initiator {Initiator} and session {SessionId}", initiatorPeerId, context.Id);
-            }
-        }
-
         return response;
+    }
+
+    private INewConnectionContext? CreateConnection(ISessionContext context)
+    {
+        try
+        {
+            return context.Peer.GetProtocol<P2pCircuitProtocol>()?.CreateInboundConnection(context.Peer);
+        }
+        catch (Exception ex)
+        {
+            _logger?.LogDebug(ex, "Stop Listen: could not create the relayed connection");
+            return null;
+        }
     }
 
     private static async Task SendStatusAsync(IChannel channel, Status status)
@@ -80,47 +102,5 @@ public class RelayStopProtocol : ISessionProtocol<StopMessage, StopMessage>
             Status = status
         };
         await channel.WriteSizeAndProtobufAsync(msg).ConfigureAwait(false);
-    }
-
-    internal void RegisterPendingBridge(ISessionContext sessionContext, PeerId initiatorPeerId, IChannel hopChannel)
-    {
-        var key = (sessionContext.Id, initiatorPeerId);
-        _pendingBridges[key] = hopChannel;
-    }
-
-    private Task BridgeAsync(IChannel hopChannel, IChannel stopChannel)
-    {
-        return Task.Run(async () =>
-        {
-            Task pumpHopToStop = PumpAsync(hopChannel, stopChannel, "hop->stop");
-            Task pumpStopToHop = PumpAsync(stopChannel, hopChannel, "stop->hop");
-
-            await Task.WhenAny(pumpHopToStop, pumpStopToHop).ConfigureAwait(false);
-
-            await hopChannel.CloseAsync().ConfigureAwait(false);
-            await stopChannel.CloseAsync().ConfigureAwait(false);
-
-            _logger?.LogDebug("Relay bridge: channels closed");
-        });
-    }
-
-    private async Task PumpAsync(IChannel from, IChannel to, string direction)
-    {
-        try
-        {
-            await foreach (ReadResult read in from.ReadAllAsync())
-            {
-                IOResult result = await read.WriteToAsync(to).ConfigureAwait(false);
-                if (result != IOResult.Ok)
-                {
-                    _logger?.LogDebug("Relay bridge {Direction}: WriteAsync returned {Result}, stopping pump", direction, result);
-                    break;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogDebug(ex, "Relay bridge {Direction}: pump terminated with exception", direction);
-        }
     }
 }

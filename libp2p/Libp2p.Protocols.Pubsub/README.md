@@ -73,7 +73,7 @@ Publishing does not create peers by itself. The router sends messages to connect
 
 ## Validating received messages
 
-`VerifyMessage` runs after libp2p signature verification and before the message is delivered, forwarded, or placed in the message cache. Its callback takes the **connected peer that sent the RPC** and the message. Applications using the older message-only callback must add the peer argument. Return `Accepted` to deliver and forward, `Rejected` to record an invalid delivery, `Ignored` to suppress without a penalty, or `Throttled` to drop without caching the message ID. Do not mutate the message in the callback.
+`VerifyMessage` runs after libp2p signature verification and before the message is delivered, forwarded, or placed in the message cache. Its callback takes the **connected peer that sent the RPC** and the message. Applications using the older message-only callback must add the peer argument. Return `Accepted` to deliver and forward, `Rejected` to record an invalid delivery, `Ignored` to suppress without a penalty, or `Throttled` to drop without caching the message ID. A callback that throws is logged as a warning and counts as `Ignored`, so its message ID is cached. Do not mutate the message in the callback.
 
 For asynchronous checks, assign one `OnDeferredMessage` callback before configuring `VerifyMessage` to return `Deferred`, especially when the router is already running. The callback receives the same message instance outside the router lock. Complete it with `CompleteValidation(message, verdict)` before the timeout; a false return means the message is no longer pending, expired, or changed after authentication. A deferred message is not delivered or forwarded while pending.
 
@@ -90,6 +90,47 @@ router.VerifyMessage = (sourcePeer, message) => NeedsAsyncCheck(message)
 
 Configure `MaxPendingValidationMessages`, `MaxPendingValidationBytes`, and `PendingValidationTimeout` in `PubsubSettings` to bound deferred work. `PendingValidationCount` reports the current unexpired count. If the store is full, the callback is absent, or the timeout is invalid, the router drops the deferred message without scoring its source because these are local capacity or configuration conditions. Expired entries are removed when the router next processes a message or queries the count; application validation work is not cancelled on expiry or disposal. An invalid signature is rejected before `VerifyMessage` and does not reserve its message ID, so replaying the same invalid message repeats signature verification.
 
+### Per-topic validation and signature policy
+
+A topic can set its own `Validator` and `SignaturePolicy`. Each one left null falls back to `VerifyMessage` and `PubsubSettings.DefaultSignaturePolicy`. Get the topic with `subscribe: false` and subscribe after setting them, so the router never handles the topic with the defaults.
+
+The default message ID is built from the `from` and `seqno` fields, which unsigned messages leave out, so setting `StrictNoSign` throws unless the router was created with a custom `GetMessageId`:
+
+```csharp
+services.AddSingleton(new PubsubSettings
+{
+    // GetMessageId applies to every topic, so keep the default ID for the signed ones.
+    GetMessageId = message => message.Topic == "blocks"
+        ? new MessageId(SHA256.HashData(message.Data.Span))
+        : PubsubSettings.ConcatFromAndSeqno(message),
+});
+```
+
+```csharp
+ITopic blocks = router.GetTopic("blocks", subscribe: false);
+blocks.SignaturePolicy = PubsubSettings.SignaturePolicy.StrictNoSign;
+blocks.Validator = (sourcePeer, message) => IsValidBlock(message.Data.Span)
+    ? MessageValidity.Accepted
+    : MessageValidity.Rejected;
+blocks.Subscribe();
+```
+
+The topic validator replaces `VerifyMessage` for that topic, with the same verdicts, and `Deferred` completes through `OnDeferredMessage` and `CompleteValidation` as above. It also runs on local `Publish` with the local peer as source, and any verdict other than `Accepted` makes `Publish` throw; `VerifyMessage` still does not run on publish. A topic validator that throws on a received message counts as `Ignored`, like `VerifyMessage`, but on `Publish` the exception reaches the caller. `Publish` cannot wait for `CompleteValidation`, so a topic validator that defers must return a final verdict when `sourcePeer` is the local peer, or every publish it defers throws:
+
+```csharp
+PeerId self = peer.Identity.PeerId;
+blocks.Validator = (sourcePeer, message) =>
+{
+    if (!NeedsAsyncCheck(message))
+    {
+        return MessageValidity.Accepted;
+    }
+    return sourcePeer == self ? ValidateLocalBlock(message) : MessageValidity.Deferred;
+};
+```
+
+The signature policy decides whether published messages are signed and which received messages pass signature verification; forwarding reuses the received message unchanged. `StrictNoSign` requires a custom `GetMessageId`, whether set globally or on a topic. Both settings stay on the topic across unsubscribe and resubscribe; set them back to null to use the router defaults.
+
 ## Connecting pubsub peers
 
 Use one of the discovery mechanisms to populate `IPeerStore`, or add known peer addresses manually:
@@ -105,6 +146,12 @@ peerStore.Discover([
 ```
 
 When a new peer is discovered, `PubsubRouter` dials it and negotiates the best supported pubsub protocol from the remote peer's identified protocols. Gossipsub v1.3 is preferred, then gossipsub v1.2, gossipsub v1.1, gossipsub v1.0, and floodsub.
+
+### Pubsub reconnect policy
+
+With automatic connections enabled, failed discovery dials, closed pubsub streams and failed reply streams can start recovery. By default, `ReconnectionAttempts` allows ten retries per peer recovery and `ReconnectionPeriod` waits 15,000 milliseconds before each retry. An attached outbound stream ends the recovery. Updates to discovered addresses refresh the next attempt without starting a second recovery. The router uses the latest peer-store addresses first, can reuse a live session or a previous outbound target, and never treats an inbound source port as a listening address. Invalid pubsub frames that suppress reconnection remain ineligible.
+
+Register an `IPubsubReconnectPolicy` before resolving the router to select a delay or end a recovery based on the peer, the original trigger and the one-based attempt number. For example, `services.AddSingleton<IPubsubReconnectPolicy, MyReconnectPolicy>()` applies the policy to the router created by `AddPubsub()`. A directly constructed router accepts the same policy via its `reconnectPolicy` argument. Return `null` to stop recovery or a delay from zero through `int.MaxValue` milliseconds. The router calls the policy outside its routing lock and still enforces `ReconnectionAttempts`, one establishing retry per peer, and five establishing retries across the router. It retains up to 10,000 pending or establishing recoveries. Policy replacement applies to pubsub retries. Configured direct peers continue to use `DirectConnectPeriod`.
 
 ### Application-managed connections
 

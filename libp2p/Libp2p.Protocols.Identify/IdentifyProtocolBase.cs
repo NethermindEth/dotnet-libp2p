@@ -169,13 +169,25 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         return false;
     }
 
+    /// <summary>The remote's address as this peer sees it.</summary>
+    /// <remarks>
+    /// Over a relayed connection that is the circuit through the relay, without the remote's peer id, as
+    /// go-libp2p sends it, and go-libp2p receivers ignore observations that contain <c>/p2p-circuit</c>.
+    /// The relay's own endpoint would otherwise look like the remote's public address.
+    /// </remarks>
+    private static Multiaddress GetObservedAddress(Multiaddress remoteAddress)
+    {
+        int circuit = remoteAddress.Protocols.FindLastIndex(p => p is P2PCircuit);
+        return circuit < 0 ? remoteAddress.GetEndpointPart() : new Multiaddress().Add(remoteAddress.Protocols.Take(circuit + 1).ToArray());
+    }
+
     protected async Task SendIdentity(IChannel channel, ISessionContext context, ulong idVersion = 1)
     {
         ArgumentNullException.ThrowIfNull(context.State.RemoteAddress);
         Libp2pSetupException.ThrowIfNull(_protocolStackSettings.Protocols);
 
         // Allow remote peers receive routable addresses in both the signed peer record
-        Multiaddress[] advertisedAddresses = ExpandWildcardAddresses(context.Peer.ListenAddresses).ToArray();
+        Multiaddress[] advertisedAddresses = ExpandWildcardAddresses(context.Peer.ListenAddressesSnapshot).ToArray();
 
         Identify.Dto.Identify identify = new()
         {
@@ -183,22 +195,48 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
             AgentVersion = _settings.AgentVersion,
             PublicKey = context.Peer.Identity.PublicKey.ToByteString(),
             ListenAddrs = { },
-            ObservedAddr = ByteString.CopyFrom(context.State.RemoteAddress.GetEndpointPart().ToBytes()),
+            ObservedAddr = ByteString.CopyFrom(GetObservedAddress(context.State.RemoteAddress).ToBytes()),
             Protocols = { _protocolStackSettings.Protocols.Keys.Where(r => r.IsExposed && r.Protocol is ISessionListenerProtocol).Select(r => r.Id).Distinct() },
             SignedPeerRecord = SigningHelper.CreateSignedEnvelope(context.Peer.Identity, advertisedAddresses, idVersion),
         };
 
         // Keep LAN addresses in ListenAddrs. Exclude loopback and unspecified addresses.
         ByteString[] endpoints = advertisedAddresses
-            .Select(a => (Endpoint: a.ToEndPoint(out ProtocolType protocol), Protocol: protocol))
-            .Where(a => !a.Endpoint.Address.IsLoopbackAddress() && !a.Endpoint.Address.IsUnspecified())
-            .Select(a => ByteString.CopyFrom(a.Endpoint.ToMultiaddress(a.Protocol).ToBytes()))
+            .Where(BelongsInListenAddrs)
+            .Select(a => ByteString.CopyFrom(a.ToBytes()))
             .ToArray();
 
         identify.ListenAddrs.AddRange(endpoints);
 
         await channel.WriteSizeAndProtobufAsync(identify);
         _logger?.LogDebug("Sent peer info {identify}", identify);
+    }
+
+    /// <summary>Whether an advertised address belongs in <c>ListenAddrs</c>.</summary>
+    /// <remarks>
+    /// An address with an IP component is judged on that IP through <c>ToEndPoint</c>, which
+    /// normalizes an IPv4-mapped form before the loopback and unspecified tests see it. One with no
+    /// IP component -- a hostname -- is kept: it is neither, and <c>ToEndPoint</c> represents it as
+    /// <see cref="IPAddress.Any"/>, which would drop it. The address is then sent as it stands,
+    /// because an <see cref="IPEndPoint"/> keeps only a host and a port, losing a hostname entirely
+    /// and everything after <c>/tcp</c>, <c>/wss</c> among it.
+    /// </remarks>
+    private static bool BelongsInListenAddrs(Multiaddress address)
+    {
+        if (!address.Has<IP4>() && !address.Has<IP6>())
+        {
+            return true;
+        }
+
+        try
+        {
+            IPEndPoint endpoint = address.ToEndPoint(out _);
+            return !endpoint.Address.IsLoopbackAddress() && !endpoint.Address.IsUnspecified();
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -209,6 +247,16 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
     {
         foreach (Multiaddress addr in addresses)
         {
+            // A hostname carries no IP component, so it is not a wildcard whatever IPEndPoint makes
+            // of it. Without this, ToEndPoint represents /dns4/<host>/tcp/443/wss as IPAddress.Any
+            // and the address is replaced by local-interface TCP endpoints for a transport the node
+            // is not listening on.
+            if (!addr.Has<IP4>() && !addr.Has<IP6>())
+            {
+                yield return addr;
+                continue;
+            }
+
             IPEndPoint? endpoint = null;
             ProtocolType proto = default;
             try

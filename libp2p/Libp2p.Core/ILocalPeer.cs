@@ -42,7 +42,31 @@ public interface ILocalPeer : IAsyncDisposable
     T? GetProtocol<T>(string protocolId) where T : class, IProtocol
         => GetProtocol<T>() is { } protocol && protocol.Id == protocolId ? protocol : null;
 
+    /// <summary>Gets the addresses the peer's listeners have published.</summary>
+    /// <remarks>
+    /// Listeners add, revise and remove entries from their own threads. Subscribe to it for changes;
+    /// read <see cref="ListenAddressesSnapshot"/> to see its contents.
+    /// </remarks>
     ObservableCollection<Multiaddress> ListenAddresses { get; }
+
+    /// <summary>Gets a point-in-time copy of <see cref="ListenAddresses"/>.</summary>
+    /// <remarks>
+    /// <para>
+    /// Read this, not <see cref="ListenAddresses"/>, from anywhere that is not the thread adding to
+    /// it. Listeners bind concurrently and can revise their address while the peer is serving, so a
+    /// reader races their publication: copying an <see cref="ObservableCollection{T}"/> sizes the
+    /// destination from <c>Count</c> and then copies, an entry added in between leaves the copy too
+    /// small to receive it, and enumerating it while it changes throws. An implementation that
+    /// publishes addresses from more than one thread overrides this to copy under whatever lock
+    /// guards that; the default suits one that does not.
+    /// </para>
+    /// <para>
+    /// A mock that intercepts default interface members, such as an NSubstitute substitute, does not
+    /// run the default body. A substitute that stubs only <see cref="ListenAddresses"/> returns an
+    /// empty snapshot, so stub this too.
+    /// </para>
+    /// </remarks>
+    IReadOnlyList<Multiaddress> ListenAddressesSnapshot => Array.AsReadOnly(ListenAddresses.ToArray());
 
     event Connected? OnConnected;
 }

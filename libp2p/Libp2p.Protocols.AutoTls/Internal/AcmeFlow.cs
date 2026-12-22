@@ -18,7 +18,7 @@ namespace Nethermind.Libp2p.Protocols.AutoTls.Internal;
 /// Drives an ACME order end-to-end for the AutoTLS wildcard domain.
 /// Uses the p2p-forge broker to publish the DNS-01 TXT record on our behalf.
 /// </summary>
-public sealed class AcmeFlow
+public class AcmeFlow
 {
     private static readonly TimeSpan OrderTimeout = TimeSpan.FromMinutes(5);
 
@@ -39,7 +39,7 @@ public sealed class AcmeFlow
         _logger = logger;
     }
 
-    public async Task<X509Certificate2> IssueAsync(
+    public virtual async Task<X509Certificate2> IssueAsync(
         Identity identity,
         IReadOnlyList<Multiaddress> announcedAddresses,
         CancellationToken ct)

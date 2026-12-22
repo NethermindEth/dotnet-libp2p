@@ -56,12 +56,25 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
 
     public override string ToString()
     {
-        return $"peer({Identity.PeerId}): addresses {string.Join(",", ListenAddresses.ToArray().Select(la => la.ToString()))} sessions {string.Join("|", Sessions.ToArray().Select(x => $"{x?.State?.RemotePeerId}"))}";
+        return $"peer({Identity.PeerId}): addresses {string.Join(",", ListenAddressesSnapshot.Select(la => la.ToString()))} sessions {string.Join("|", Sessions.ToArray().Select(x => $"{x?.State?.RemotePeerId}"))}";
     }
 
     public Identity Identity { get; } = identity;
 
     public ObservableCollection<Multiaddress> ListenAddresses { get; } = [];
+
+    /// <inheritdoc />
+    /// <remarks>Copied under the same lock that <see cref="ListenerReady"/> publishes under.</remarks>
+    public IReadOnlyList<Multiaddress> ListenAddressesSnapshot
+    {
+        get
+        {
+            lock (Sessions)
+            {
+                return Array.AsReadOnly(ListenAddresses.ToArray());
+            }
+        }
+    }
 
 
     protected virtual Task ConnectedTo(ISession peer, bool isDialer) => Task.CompletedTask;
@@ -225,12 +238,47 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
         }
     }
 
+    /// <summary>
+    /// Completes a listener's startup without publishing an address for it.
+    /// </summary>
+    /// <remarks>
+    /// Startup allows a listener five seconds and cancels it after that, so a listener that is bound
+    /// but not yet usable reports the bind here and publishes later. Nothing reaches
+    /// <see cref="ListenAddresses"/>, so Identify cannot advertise an endpoint that would refuse
+    /// every dial.
+    /// </remarks>
+    public void ListenerBound(object sender, Multiaddress addr)
+    {
+        lock (Sessions)
+        {
+            if (_disposal is not null || !_listeners.TryGetValue(sender, out ListenerRegistration? listener) ||
+                listener.Stopping || listener.Cancellation.IsCancellationRequested) return;
+
+            listener.Ready.TrySetResult(addr);
+        }
+    }
+
+    /// <summary>Publishes a listener's address, or revises the one it already published.</summary>
+    /// <remarks>
+    /// A transport may learn a better name for itself after it is bound -- a secure WebSocket
+    /// listener can only name itself once its certificate exists -- and announcing the bound address
+    /// first keeps startup off that wait. A later call replaces the published address; startup
+    /// completed on the first one and is not waited on again. A repeat of the same address does
+    /// nothing, and a stopped or cancelled listener still publishes nothing.
+    /// </remarks>
     public void ListenerReady(object sender, Multiaddress addr)
     {
         lock (Sessions)
         {
             if (_disposal is not null || !_listeners.TryGetValue(sender, out ListenerRegistration? listener) ||
-                listener.Stopping || listener.Cancellation.IsCancellationRequested || listener.Ready.Task.IsCompleted) return;
+                listener.Stopping || listener.Cancellation.IsCancellationRequested) return;
+
+            if (listener.Address is { } published)
+            {
+                if (published.ToString() == addr.ToString()) return;
+                ListenAddresses.Remove(published);
+            }
+
             listener.Address = addr;
             ListenAddresses.Add(addr);
             listener.Ready.TrySetResult(addr);

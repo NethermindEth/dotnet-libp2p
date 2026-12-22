@@ -14,7 +14,18 @@ public interface ITransportContext
     object ConnectionAdmissionScope => this;
     PeerResourceLimits ResourceLimits => PeerResourceLimits.Default;
     TimeProvider Clock => TimeProvider.System;
+    /// <summary>Publishes the address this listener serves, replacing one already published.</summary>
     void ListenerReady(Multiaddress addr);
+
+    /// <summary>Reports that the listener is bound, without publishing an address for it yet.</summary>
+    /// <remarks>
+    /// For a listener that is bound but not yet usable, so startup is not held on it while nothing
+    /// is advertised that a peer would fail to reach: a secure WebSocket listener has no certificate
+    /// until issuance finishes, and every handshake to it fails until then. Follow it with
+    /// <see cref="ListenerReady"/> once the listener can serve. The default publishes immediately,
+    /// which is right for a listener that is usable as soon as it is bound.
+    /// </remarks>
+    void ListenerBound(Multiaddress addr) => ListenerReady(addr);
     /// <summary>Reports that the listener is unbound. Accepted connections remain owned by the transport until ListenAsync returns.</summary>
     /// <remarks>Legacy transports may omit this notification; their listen task must finish before peer disposal completes.</remarks>
     void ListenerStopped() { }
