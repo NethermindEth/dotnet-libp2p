@@ -4,7 +4,6 @@
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.WebRtc.Internals;
 using NSubstitute;
-using System.Collections.Concurrent;
 
 namespace Nethermind.Libp2p.Protocols.WebRtc.Tests;
 
@@ -169,7 +168,7 @@ public class WebRtcDirectProtocolTests
     /// </summary>
     private sealed class SessionHarness
     {
-        private readonly BlockingCollection<UpgradeOptions> _requests = new();
+        private readonly System.Threading.Channels.Channel<UpgradeOptions> _requests = System.Threading.Channels.Channel.CreateUnbounded<UpgradeOptions>();
         private readonly System.Threading.Channels.Channel<IWebRtcDataChannel> _inbound =
             System.Threading.Channels.Channel.CreateUnbounded<IWebRtcDataChannel>();
         private readonly TaskCompletionSource _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -195,7 +194,7 @@ public class WebRtcDirectProtocolTests
 
                 return _held.Task;
             });
-            session.DialRequests.Returns(_requests.GetConsumingEnumerable());
+            session.DialRequestsAsync.Returns(_requests.Reader.ReadAllAsync());
             Connection = connection;
         }
 
@@ -220,7 +219,7 @@ public class WebRtcDirectProtocolTests
             _ => Task.FromException<IWebRtcDataChannel>(new NotSupportedException("This test opens no outbound streams."));
 
         /// <summary>Queues one outbound request, as a dialling protocol would.</summary>
-        public void RequestStream(UpgradeOptions options) => _requests.Add(options);
+        public void RequestStream(UpgradeOptions options) => _requests.Writer.TryWrite(options);
 
         public void Offer(IWebRtcDataChannel channel) => _inbound.Writer.TryWrite(channel);
 
@@ -230,8 +229,7 @@ public class WebRtcDirectProtocolTests
         public void Release()
         {
             _held.TrySetResult();
-            _requests.CompleteAdding();
-            _requests.Dispose();
+            _requests.Writer.TryComplete();
         }
     }
 }

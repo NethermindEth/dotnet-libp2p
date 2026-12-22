@@ -144,7 +144,7 @@ public partial class YamuxProtocol : SymmetricProtocol, IConnectionProtocol
                         timer = new((s) => TrackWorker(SendPingAsync()), null, PingDelay, PingDelay);
                     }
 
-                    foreach (UpgradeOptions request in readySession.DialRequests)
+                    await foreach (UpgradeOptions request in readySession.DialRequestsAsync)
                     {
                         int streamId = streamIdCounter;
                         Interlocked.Add(ref streamIdCounter, 2);

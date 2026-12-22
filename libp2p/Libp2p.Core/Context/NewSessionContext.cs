@@ -13,7 +13,9 @@ public class NewSessionContext(LocalPeer localPeer, LocalPeer.Session session, P
     private readonly ILogger? logger = loggerFactory?.CreateLogger<NewSessionContext>();
     protected override bool IsApplicationStream => true;
 
+    [Obsolete("Blocks a thread for the life of the connection. Use DialRequestsAsync.")]
     public IEnumerable<UpgradeOptions> DialRequests => session.GetRequestQueue();
+    public IAsyncEnumerable<UpgradeOptions> DialRequestsAsync => session.GetRequestQueueAsync();
 
     public CancellationToken Token => session.ConnectionToken;
 

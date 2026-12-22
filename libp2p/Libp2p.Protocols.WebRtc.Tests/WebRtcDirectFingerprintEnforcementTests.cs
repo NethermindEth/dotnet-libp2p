@@ -8,7 +8,6 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.WebRtc.Internals;
 using NSubstitute;
 using SIPSorcery.Net;
-using System.Collections.Concurrent;
 
 namespace Nethermind.Libp2p.Protocols.WebRtc.Tests;
 
@@ -343,7 +342,7 @@ public class WebRtcDirectFingerprintEnforcementTests
     /// </summary>
     private sealed class Observation(string fingerprint)
     {
-        private readonly BlockingCollection<UpgradeOptions> _requests = new();
+        private readonly System.Threading.Channels.Channel<UpgradeOptions> _requests = System.Threading.Channels.Channel.CreateUnbounded<UpgradeOptions>();
         private ITransportContext? _context;
 
         public TaskCompletionSource<Multiaddress> Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -425,7 +424,7 @@ public class WebRtcDirectFingerprintEnforcementTests
                     return session;
                 });
                 session.State.Returns(State);
-                session.DialRequests.Returns(_requests.GetConsumingEnumerable());
+                session.DialRequestsAsync.Returns(_requests.Reader.ReadAllAsync());
                 return connection;
             });
 

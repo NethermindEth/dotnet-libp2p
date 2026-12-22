@@ -157,14 +157,14 @@ public class MplexProtocol : SymmetricProtocol, IConnectionProtocol
         {
             _session = context.UpgradeToSession();
             _sessionClosed = _session.Token.Register(_stop.Cancel);
-            _dialRequests = Task.Run(ReadDialRequests);
+            _dialRequests = Task.Run(ReadDialRequestsAsync);
         }
 
-        private void ReadDialRequests()
+        private async Task ReadDialRequestsAsync()
         {
             try
             {
-                foreach (UpgradeOptions request in _session!.DialRequests)
+                await foreach (UpgradeOptions request in _session!.DialRequestsAsync)
                 {
                     if (_stop.IsCancellationRequested || request.CancellationToken.IsCancellationRequested)
                     {

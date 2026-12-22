@@ -83,7 +83,7 @@ public class YamuxAdmissionTests
         for (int i = 0; i < 2; i++)
         {
             TaskCompletionSource<object?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            h.Requests.Add(new UpgradeOptions { CompletionSource = completion });
+            h.Requests.Writer.TryWrite(new UpgradeOptions { CompletionSource = completion });
             Assert.ThrowsAsync<ChannelClosedException>(async () => await completion.Task.WaitAsync(h.Token));
         }
         Assert.That(h.Apps, Has.Count.EqualTo(before));
@@ -133,7 +133,7 @@ public class YamuxAdmissionTests
     {
         await using Harness h = new(listener);
         if (listener) await h.OpenInbound(h.InboundId);
-        for (int i = 0; i < 512; i++) h.Requests.Add(new UpgradeOptions());
+        for (int i = 0; i < 512; i++) h.Requests.Writer.TryWrite(new UpgradeOptions());
         for (int i = 0; i < 512; i++) Assert.That((await h.Next()).Header.Flags, Is.EqualTo(YamuxHeaderFlags.Syn));
         await h.OpenInbound(h.InboundId + 2);
         Assert.That(h.Apps, Has.Count.EqualTo(listener ? 514 : 513));
@@ -145,7 +145,7 @@ public class YamuxAdmissionTests
     {
         await using Harness h = new(listener);
         for (int i = 0; i < 512; i++) await h.OpenInbound(h.InboundId + 2 * i);
-        h.Requests.Add(new UpgradeOptions());
+        h.Requests.Writer.TryWrite(new UpgradeOptions());
         YamuxHeader local = (await h.Next()).Header;
         Assert.That(local.Flags, Is.EqualTo(YamuxHeaderFlags.Syn));
         await h.Send(Update(local.StreamID, YamuxHeaderFlags.Rst));
@@ -224,7 +224,7 @@ public class YamuxAdmissionTests
         if (listener) await h.OpenInbound(h.InboundId);
         if (localOpening)
         {
-            h.Requests.Add(new UpgradeOptions());
+            h.Requests.Writer.TryWrite(new UpgradeOptions());
             var opening = await h.Next();
             id = opening.Header.StreamID;
             Assert.That(opening.Header.Length, Is.EqualTo(262144));
@@ -282,12 +282,12 @@ public class YamuxAdmissionTests
             return app;
         });
         TaskCompletionSource<object?> completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        h.Requests.Add(new UpgradeOptions { CompletionSource = completion });
+        h.Requests.Writer.TryWrite(new UpgradeOptions { CompletionSource = completion });
         TaskCompletionSource<object?> queued = new(TaskCreationOptions.RunContinuationsAsynchronously);
         try
         {
             await entered.Task.WaitAsync(h.Token);
-            if (!terminal) h.Requests.Add(new UpgradeOptions { CompletionSource = queued });
+            if (!terminal) h.Requests.Writer.TryWrite(new UpgradeOptions { CompletionSource = queued });
             await h.Send(GoAway());
             await h.Ping();
             if (terminal)
@@ -394,7 +394,7 @@ public class YamuxAdmissionTests
         public IChannel Remote => Transport.Inner.Reverse();
         public IConnectionContext Context { get; } = Substitute.For<IConnectionContext>();
         public INewSessionContext Session { get; } = Substitute.For<INewSessionContext>();
-        public BlockingCollection<UpgradeOptions> Requests { get; } = new();
+        public global::System.Threading.Channels.Channel<UpgradeOptions> Requests { get; } = global::System.Threading.Channels.Channel.CreateUnbounded<UpgradeOptions>();
         public List<TestChannel> Apps { get; } = [];
         public Func<IChannel>? UpgradeFactory { get; set; }
         public SignalLogger Log { get; } = new();
@@ -410,7 +410,7 @@ public class YamuxAdmissionTests
             Session.Id.Returns("admission-test");
             Session.State.Returns(new State());
             Session.Token.Returns(_sessionClosed.Token);
-            Session.DialRequests.Returns(Requests.GetConsumingEnumerable(_sessionClosed.Token));
+            Session.DialRequestsAsync.Returns(Requests.Reader.ReadAllAsync(_sessionClosed.Token));
             Session.When(s => s.Dispose()).Do(_ => _sessionClosed.Cancel());
             Session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(_ =>
             {
@@ -479,12 +479,11 @@ public class YamuxAdmissionTests
         {
             await Transport.CloseAsync();
             _sessionClosed.Cancel();
-            Requests.CompleteAdding();
+            Requests.Writer.TryComplete();
             await Run.WaitAsync(TimeSpan.FromSeconds(10));
             await _collector;
             _sessionClosed.Dispose();
             _timeout.Dispose();
-            Requests.Dispose();
         }
     }
 

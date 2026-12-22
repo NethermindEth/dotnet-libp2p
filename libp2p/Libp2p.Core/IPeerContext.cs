@@ -103,7 +103,16 @@ public interface INewConnectionContext : IDisposable, IChannelFactory, IContextS
 
 public interface INewSessionContext : IDisposable, INewConnectionContext
 {
+    /// <summary>Outbound stream requests for the muxer. Blocks the enumerating thread while the queue is empty.</summary>
+    [Obsolete("Blocks a thread for the life of the connection. Use DialRequestsAsync.")]
     IEnumerable<UpgradeOptions> DialRequests { get; }
+
+    /// <summary>Outbound stream requests for the muxer. Waits for the next request without holding a thread.</summary>
+    /// <remarks>Ends with <see cref="OperationCanceledException"/> when the session disconnects. The default adapts
+    /// <see cref="DialRequests"/> for contexts that only implement it, and blocks like it.</remarks>
+#pragma warning disable CS0618
+    IAsyncEnumerable<UpgradeOptions> DialRequestsAsync => DialRequests.ToAsyncEnumerable();
+#pragma warning restore CS0618
 }
 
 public class State

@@ -4,8 +4,8 @@
 using Multiformats.Address;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.Metrics;
-using System.Collections.Concurrent;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 
 namespace Nethermind.Libp2p.Core;
 
@@ -32,8 +32,9 @@ public partial class LocalPeer
         public bool IsInitialized => Connected.IsCompletedSuccessfully;
         public CancellationToken Closed => ConnectionToken;
 
-        private readonly BlockingCollection<UpgradeOptions> SubDialRequests = [];
-        internal int QueuedRequestCount => SubDialRequests.Count;
+        private readonly System.Threading.Channels.Channel<UpgradeOptions> SubDialRequests =
+            System.Threading.Channels.Channel.CreateUnbounded<UpgradeOptions>();
+        internal int QueuedRequestCount => SubDialRequests.Reader.Count;
 
         /// <inheritdoc />
         public async Task DialAsync<TProtocol>(CancellationToken token = default) where TProtocol : ISessionProtocol
@@ -104,7 +105,7 @@ public partial class LocalPeer
                     connectionToken.ThrowIfCancellationRequested();
                     // Publish before releasing the lock: disconnect sets _disconnection under
                     // this lock, rejecting later dials before draining the queue outside the lock.
-                    SubDialRequests.Add(new UpgradeOptions()
+                    SubDialRequests.Writer.TryWrite(new UpgradeOptions()
                     {
                         CompletionSource = tcs,
                         SelectedProtocol = protocol,
@@ -348,7 +349,7 @@ public partial class LocalPeer
                 finally
                 {
                     ConnectedTcs.TrySetCanceled(ConnectionToken);
-                    while (SubDialRequests.TryTake(out UpgradeOptions? request))
+                    while (SubDialRequests.Reader.TryRead(out UpgradeOptions? request))
                         request.CompletionSource?.TrySetCanceled(ConnectionToken);
                     if (closeSession)
                     {
@@ -386,9 +387,13 @@ public partial class LocalPeer
         public TaskCompletionSource ConnectedTcs = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Connected => ConnectedTcs.Task;
 
-        internal IEnumerable<UpgradeOptions> GetRequestQueue()
+        internal IEnumerable<UpgradeOptions> GetRequestQueue() => GetRequestQueueAsync().ToBlockingEnumerable();
+
+        internal async IAsyncEnumerable<UpgradeOptions> GetRequestQueueAsync([EnumeratorCancellation] CancellationToken token = default)
         {
-            foreach (UpgradeOptions request in SubDialRequests.GetConsumingEnumerable(ConnectionToken))
+            using CancellationTokenSource? linked = token.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(ConnectionToken, token) : null;
+            // The obsolete DialRequests blocks on this, so it must not resume on the caller's context.
+            await foreach (UpgradeOptions request in SubDialRequests.Reader.ReadAllAsync(linked?.Token ?? ConnectionToken).ConfigureAwait(false))
             {
                 if (ConnectionToken.IsCancellationRequested)
                 {

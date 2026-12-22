@@ -282,7 +282,7 @@ public class QuicProtocol(ILoggerFactory? loggerFactory = null) : ITransportProt
 
         Task outgoing = Task.Run(async () =>
         {
-            foreach (UpgradeOptions upgradeOptions in session.DialRequests)
+            await foreach (UpgradeOptions upgradeOptions in session.DialRequestsAsync)
             {
                 try
                 {

@@ -474,7 +474,7 @@ public class YamuxFuzzTests
 
         dialerSession.SubProtocols.Returns([protocol]);
         listenerSession.SubProtocols.Returns([protocol]);
-        listenerSession.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        listenerSession.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
 
         TaskCompletionSource<TestChannel> dialerBootstrap = new(TaskCreationOptions.RunContinuationsAsynchronously);
         TaskCompletionSource<TestChannel> dialerLocal = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -994,7 +994,7 @@ public class YamuxFuzzTests
             context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
             session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
             session.Id.Returns(id);
-            session.DialRequests.Returns(dialRequests);
+            session.DialRequestsAsync.Returns(dialRequests.ToAsyncEnumerable());
             session.SubProtocols.Returns([protocol]);
             List<TestChannel> ups = [];
             session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(_ =>

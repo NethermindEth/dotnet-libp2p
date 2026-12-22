@@ -34,7 +34,7 @@ public class ConnectionDirectionTests
         Assert.That(reused, Is.SameAs(session), "DialAsync must retain an established session, including an inbound one.");
         // Consume the real session dial request as a multiplexer does, then open a remote stream.
         Task dial = reused.DialAsync(protocol, token);
-        UpgradeOptions request = context.DialRequests.First();
+        UpgradeOptions request = await context.DialRequestsAsync.FirstAsync(token);
         await context.Upgrade(new Channel(), protocol, request with { ModeOverride = UpgradeModeOverride.Dial });
         await dial.WaitAsync(token);
         await context.Upgrade(new Channel(), protocol, new UpgradeOptions { ModeOverride = UpgradeModeOverride.Listen });
