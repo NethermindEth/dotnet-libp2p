@@ -379,6 +379,8 @@ public class MLDsaIdentifyTests
         ILocalPeer peer = Substitute.For<ILocalPeer>();
         peer.Identity.Returns(identity);
         peer.ListenAddresses.Returns(new ObservableCollection<Multiaddress>(listenAddresses));
+        // A substitute does not run a default interface member, so the snapshot needs its own stub.
+        peer.ListenAddressesSnapshot.Returns(listenAddresses);
         context.Peer.Returns(peer);
         context.State.Returns(new State { RemoteAddress = "/ip4/127.0.0.1/tcp/4001" });
         return context;
