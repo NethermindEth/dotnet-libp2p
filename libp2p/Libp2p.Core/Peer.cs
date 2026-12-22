@@ -630,8 +630,9 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
         }
     }
 
+    // A restricted connection never becomes connected.
     private static bool CanAwaitSession(Session session)
-        => session.DuplicateSessionFailure is null && !session.Connected.IsFaulted && !session.Connected.IsCanceled && !session.ConnectionToken.IsCancellationRequested;
+        => session.DuplicateSessionFailure is null && session.RestrictedProtocols is null && !session.Connected.IsFaulted && !session.Connected.IsCanceled && !session.ConnectionToken.IsCancellationRequested;
 
     private static async Task<ISession> WaitForSessionAsync(Session session, CancellationToken token)
     {

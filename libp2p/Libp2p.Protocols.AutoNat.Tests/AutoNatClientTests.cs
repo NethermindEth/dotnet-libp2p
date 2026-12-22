@@ -168,6 +168,20 @@ public class AutoNatClientTests
     }
 
     [Test]
+    public void RejectsAMalformedResponse()
+    {
+        (_, AutoNatClient client) = Client([PublicAddress]);
+        FakeServer server = new(TestPeers.PeerId(2), async channel =>
+        {
+            await channel.ReadPrefixedProtobufAsync(Message.Parser);
+            // A one-byte message: the tag of a length-delimited field, without its length.
+            await channel.WriteAsync((byte[])[1, 0x0A]);
+        });
+
+        Assert.That(async () => await client.ProbeAsync(server), Throws.InstanceOf<InvalidDataException>());
+    }
+
+    [Test]
     public void RejectsAVerdictForAnAddressItDidNotSend()
     {
         (_, AutoNatClient client) = Client([PublicAddress]);
@@ -283,6 +297,15 @@ public class AutoNatClientTests
     }
 
     [Test]
+    public void ListenAddressOnTheIPv6Wildcard_IsProbedOnIPv4InterfaceAddressesToo()
+    {
+        // The transports bind :: dual-mode, so it takes IPv4 connections too.
+        (_, AutoNatClient client) = Client(["/ip6/::/tcp/4001", "/ip6/::/udp/4001/quic-v1"], settings: new AutoNatV2ClientSettings { AllowPrivateAddresses = true });
+
+        Assert.That(client.Addresses.Select(a => a.Address), Has.Member(Listen("/ip4/127.0.0.1/tcp/4001")).And.Member(Listen("/ip4/127.0.0.1/udp/4001/quic-v1")));
+    }
+
+    [Test]
     public async Task ServerIsAskedFirstAboutAddressesItHasNoResultFor_ThenAddressesTakeTurns()
     {
         (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress, OtherPublicAddress]);
@@ -341,7 +364,7 @@ public class AutoNatClientTests
         await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
         peer.ListenAddresses.Clear();
 
-        Assert.That(readFromAnotherThread, Is.EqualTo(new[] { true, true }));
+        Assert.That(() => readFromAnotherThread, Is.EqualTo(new[] { true, true }).After(5000, 10));
     }
 
     [Test]
@@ -360,9 +383,33 @@ public class AutoNatClientTests
         using (Assert.EnterMultipleScope())
         {
             Assert.That(afterRemoval, Is.Empty);
-            Assert.That(changes.Select(c => (c.Address, c.Reachability, c.Results.Count)), Is.EqualTo(new[] { (Listen(PublicAddress), Reachability.Unknown, 0) }));
+            Assert.That(() => changes.Select(c => (c.Address, c.Reachability, c.Results.Count)), Is.EqualTo(new[] { (Listen(PublicAddress), Reachability.Unknown, 0) }).After(5000, 10));
             Assert.That(client.Addresses.Select(a => (a.Reachability, a.Results.Count)), Is.EqualTo(new[] { (Reachability.Unknown, 0) }));
         }
+    }
+
+    [Test]
+    public async Task HandlerCanStopListeningOnAnAddress_WhenAnotherStops()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
+        await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        peer.ListenAddresses.Add(Listen(OtherPublicAddress));
+        // Like the peer's Identify notifier: with two handlers, the collection refuses a change during a change.
+        peer.ListenAddresses.CollectionChanged += (_, _) => { };
+        TaskCompletionSource stopped = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Changed under a lock, as the peer changes listen addresses under its own.
+        client.ReachabilityChanged += _ =>
+        {
+            lock (peer.ListenAddresses) peer.ListenAddresses.Remove(Listen(OtherPublicAddress));
+            stopped.TrySetResult();
+        };
+
+        lock (peer.ListenAddresses) peer.ListenAddresses.Remove(Listen(PublicAddress));
+        await stopped.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.That(peer.ListenAddresses, Is.Empty);
+        Assert.That(client.Addresses, Is.Empty);
     }
 
     [Test]
@@ -491,6 +538,16 @@ public class AutoNatClientTests
             Assert.That(await client.ProbeAsync(sameConnection), Is.Null);
             Assert.That((await client.ProbeAsync(otherConnection))?.Reachability, Is.EqualTo(Reachability.Public));
         }
+    }
+
+    [Test]
+    public async Task NonceOnAConnectionThisPeerOpened_IsNotADialBack()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        FakeServer server = Server(2, peer, DialStatus.Ok);
+        server.DialBack = (nonce, addr) => DeliverAsync(peer, nonce, addr, direction: ConnectionDirection.Outbound);
+
+        Assert.That(await client.ProbeAsync(server), Is.Null);
     }
 
     [TestCase(2, TestName = "LengthPrefixThatIsNotMinimal_IsRefused")]
@@ -631,12 +688,13 @@ public class AutoNatClientTests
     }
 
     /// <summary>Sends <paramref name="nonce"/> to the client's dial-back handler, as a server's dialer would over a connection to <paramref name="local"/>.</summary>
-    private static async Task<bool> DeliverAsync(ILocalPeer client, ulong nonce, Multiaddress local, State? connection = null)
+    private static async Task<bool> DeliverAsync(ILocalPeer client, ulong nonce, Multiaddress local, State? connection = null, ConnectionDirection direction = ConnectionDirection.Inbound)
     {
         TestChannel channel = new();
         ISessionContext context = Substitute.For<ISessionContext>();
         context.Peer.Returns(client);
         context.State.Returns(connection ?? new State { LocalAddress = local });
+        context.Direction.Returns(direction);
         Task listen = ServeAndCloseAsync(channel, c => new AutoNatV2DialBackProtocol().ListenAsync(c, context));
         try
         {

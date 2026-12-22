@@ -49,6 +49,8 @@ internal sealed class AutoNatDialer(IProtocolStackSettings stack, ILoggerFactory
     private static bool CanReach(Multiaddress addr)
     {
         if (addr.GetDirectIPAddress() is not { } ip) return true;
+        // An IPv4-mapped address is dialed over IPv4, from a dual-mode socket.
+        if (ip.IsIPv4MappedToIPv6) return Socket.OSSupportsIPv4 && Socket.OSSupportsIPv6;
         if (ip.AddressFamily != AddressFamily.InterNetworkV6) return Socket.OSSupportsIPv4;
         if (!Socket.OSSupportsIPv6) return false;
         // An IPv4-only host usually still has the IPv6 stack. Connecting a UDP socket sends nothing, but fails without a route.

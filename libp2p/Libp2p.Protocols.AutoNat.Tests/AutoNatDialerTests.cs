@@ -67,6 +67,8 @@ public class AutoNatDialerTests
         {
             Assert.That(dialer.CanDial("/ip4/8.8.8.8/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv4));
             Assert.That(dialer.CanDial($"/ip6/{ipv6}/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv6 && HasRoute(ipv6)));
+            // An IPv4-mapped address is dialed over IPv4, from a dual-mode socket.
+            Assert.That(dialer.CanDial("/ip6/::ffff:8.8.8.8/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv4 && Socket.OSSupportsIPv6));
         }
     }
 

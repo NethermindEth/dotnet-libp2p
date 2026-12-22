@@ -30,8 +30,8 @@ The client tracks the peer's direct listen addresses that pass
 dial back one of them and refuses dial data requests over 100 kB. Each server is
 asked first about the addresses it hasn't been asked about, then about those it
 was asked about longest ago, so it takes turns over the ones it can dial. A dial
-back counts only if it carries the probe's nonce on another connection than
-the request's and, when the connection records its local address, comes over the
+back counts only if it carries the probe's nonce on an inbound connection other
+than the request's and, when the connection records its local address, comes over the
 reported address's transport. Responses and dial backs whose length prefix isn't
 a minimal varint of at most nine bytes are refused. An
 address becomes `Public`

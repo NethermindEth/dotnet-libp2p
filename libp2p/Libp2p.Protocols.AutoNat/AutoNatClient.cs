@@ -37,8 +37,6 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
     private readonly Lock _lock = new();
     private readonly List<Candidate> _addresses = [];
     private readonly Dictionary<ulong, PendingProbe> _pending = [];
-    // Restricted dial-back connections open from each server, at most one for each of its running probes.
-    private readonly Dictionary<PeerId, int> _dialBackConnections = [];
     // Reachability changes in the order they were applied, delivered by one caller at a time.
     private readonly Queue<AddressReachability> _changes = [];
     private bool _delivering;
@@ -59,8 +57,8 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
     /// <summary>
     /// Raised when an address's decided reachability changes, and with <see cref="Reachability.Unknown"/> when a decided
     /// address stops being a listen address. Raised outside the client's lock, one change at a time and in the order the
-    /// changes happened, also for changes a handler causes; when listen addresses change, it runs while the peer updates
-    /// them, so handlers should return quickly.
+    /// changes happened, also for changes a handler causes; when listen addresses change, it is raised outside the peer's
+    /// update, on the thread pool unless a handler is running, so a handler may stop listeners too.
     /// </summary>
     public event Action<AddressReachability>? ReachabilityChanged;
 
@@ -89,6 +87,7 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
         token.ThrowIfCancellationRequested();
         // The interfaces behind a wildcard bind can change without any listen address changing.
         Track();
+        DeliverChanges();
         PeerId serverId = server.RemotePeerId;
         Candidate[] candidates;
         long turn;
@@ -183,20 +182,10 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
     {
         lock (_lock)
         {
-            int open = _dialBackConnections.GetValueOrDefault(remotePeerId);
-            if (open >= _pending.Values.Count(p => p.Server == remotePeerId)) return null;
-            _dialBackConnections[remotePeerId] = open + 1;
-        }
-        return new DialBackConnection(this, remotePeerId);
-    }
-
-    private void ReleaseDialBackConnection(PeerId server)
-    {
-        lock (_lock)
-        {
-            int open = _dialBackConnections.GetValueOrDefault(server) - 1;
-            if (open > 0) _dialBackConnections[server] = open;
-            else _dialBackConnections.Remove(server);
+            // Counted on the probe, so a connection the server keeps open doesn't count against its next one.
+            if (_pending.Values.FirstOrDefault(p => p.Server == remotePeerId && !p.HasConnection) is not { } probe) return null;
+            probe.HasConnection = true;
+            return new DialBackConnection(this, probe);
         }
     }
 
@@ -247,7 +236,15 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
         }
     }
 
-    private void OnListenAddressesChanged(object? sender, NotifyCollectionChangedEventArgs e) => Track();
+    // A handler that changes listen addresses would reenter the collection's change, so the changes are raised outside
+    // it: by the delivery under way, if any, otherwise on the thread pool.
+    private void OnListenAddressesChanged(object? sender, NotifyCollectionChangedEventArgs e)
+    {
+        Track();
+        bool post;
+        lock (_lock) post = !_delivering && _changes.Count > 0;
+        if (post) _ = Task.Run(DeliverChanges);
+    }
 
     // New candidates start Unknown; addresses no longer listened on are dropped with their results.
     private void Track()
@@ -271,7 +268,6 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
                 _addresses.Add(new Candidate(added));
             }
         }
-        DeliverChanges();
     }
 
     // A wildcard bind listens on every interface, so a server can dial each interface's address but never the wildcard.
@@ -287,10 +283,11 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
             }
 
             interfaces ??= InterfaceAddresses();
-            foreach (IPAddress local in interfaces.Where(a => a.AddressFamily == ip.AddressFamily))
+            // The transports here bind :: dual-mode, so it serves the IPv4 interfaces too.
+            foreach (IPAddress local in interfaces.Where(a => a.AddressFamily == ip.AddressFamily || ip.Equals(IPAddress.IPv6Any)))
             {
                 Multiaddress expanded = addr.Clone();
-                expanded.Protocols[0] = ip.AddressFamily == AddressFamily.InterNetworkV6 ? new IP6(local) : new IP4(local);
+                expanded.Protocols[0] = local.AddressFamily == AddressFamily.InterNetworkV6 ? new IP6(local) : new IP4(local);
                 yield return expanded;
             }
         }
@@ -327,15 +324,17 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
         public TaskCompletionSource<Multiaddress?> DialBack { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // The state of the connection the request went out on, if the session has one.
         public State? RequestConnection { get; set; }
+        // Whether a restricted dial-back connection is open for this probe.
+        public bool HasConnection { get; set; }
     }
 
-    private sealed class DialBackConnection(AutoNatClient client, PeerId server) : IDisposable
+    private sealed class DialBackConnection(AutoNatClient client, PendingProbe probe) : IDisposable
     {
         private int _released;
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _released, 1) == 0) client.ReleaseDialBackConnection(server);
+            if (Interlocked.Exchange(ref _released, 1) == 0) lock (client._lock) probe.HasConnection = false;
         }
     }
 

@@ -37,6 +37,9 @@ public class AutoNatV2DialBackProtocol(TimeProvider? timeProvider = null) : ISes
         using CancellationTokenSource linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, context.UpgradeOptions?.CancellationToken ?? context.Token);
         DialBack dialBack = await channel.ReadStrictlyPrefixedProtobufAsync(DialBack.Parser, MaxMessageSize, linked.Token).ConfigureAwait(false);
 
+        // Only a connection the server dialed proves a dial back, not one this peer opened.
+        if (context.Direction != ConnectionDirection.Inbound) throw new InvalidDataException("AutoNAT v2 dial back on a connection this peer opened");
+
         if ((context.Peer as IPeerServices)?.GetPeerService<AutoNatClient>()?.TryCompleteDialBack(dialBack.Nonce, context.State.LocalAddress, context.State) != true)
         {
             throw new InvalidDataException("AutoNAT v2 dial back with a nonce no probe is waiting for");

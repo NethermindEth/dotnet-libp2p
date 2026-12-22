@@ -8,6 +8,7 @@ using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.AutoNat;
 using Nethermind.Libp2p.Protocols.AutoNat.Dto;
@@ -102,15 +103,16 @@ public class AutoNatTests
         await ping.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 
-    [Test]
-    public async Task DialBackWithTheServersOwnIdentity_CountsBesideTheRequestsSession()
+    [TestCase(false, TestName = "DialBackWithTheServersOwnIdentity_CountsBesideTheRequestsSession")]
+    [TestCase(true, TestName = "DialBackConnectionTheServerKeepsOpen_DoesNotCountAgainstItsNextProbe")]
+    public async Task DialBackWithTheServersOwnIdentity_CountsBesideTheRequestsSession(bool keepOpen)
     {
         await using ServiceProvider provider = Services();
         await using ServiceProvider blankProvider = WithoutIdentify();
         await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
         Identity serverIdentity = new();
         // Like rust-libp2p, which dials back from the host that took the request.
-        SameIdentityDialBack dialBack = new(blankProvider.GetRequiredService<IPeerFactory>(), serverIdentity);
+        await using SameIdentityDialBack dialBack = new(blankProvider.GetRequiredService<IPeerFactory>(), serverIdentity, keepOpen);
         await using ServiceProvider serverProvider = new ServiceCollection()
             .AddLibp2p(builder => builder.AddProtocol(new AutoNatV2ServerProtocol(dialBack, new AutoNatV2ServerSettings { AllowPrivateAddresses = true })))
             .BuildServiceProvider();
@@ -121,7 +123,7 @@ public class AutoNatTests
         ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
 
         AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
-        // The first dial-back connection is closed by now: the second is let in only if its lease was given back.
+        // The second probe lets in a dial-back connection of its own, also while the server keeps the first one open.
         AutoNatProbeResult? second = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
         await session.DialAsync<PingProtocol>(deadline.Token);
 
@@ -132,6 +134,35 @@ public class AutoNatTests
             Assert.That(client.Sessions, Is.EqualTo(new[] { session }));
             Assert.That(session.Closed.IsCancellationRequested, Is.False);
         }
+    }
+
+    [Test]
+    public async Task RedialFailsWithTheTransportsError_WhileTheServerKeepsADialBackConnectionOpen()
+    {
+        await using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton(new PeerResourceLimits(connectionTimeout: TimeSpan.FromSeconds(5)))
+            .AddSingleton(new AutoNatV2ClientSettings { AllowPrivateAddresses = true })
+            .AddLibp2p(builder => builder.WithAutoNat())
+            .BuildServiceProvider();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
+        Identity serverIdentity = new();
+        await using SameIdentityDialBack dialBack = new(blankProvider.GetRequiredService<IPeerFactory>(), serverIdentity, keepOpen: true);
+        await using ServiceProvider serverProvider = new ServiceCollection()
+            .AddLibp2p(builder => builder.AddProtocol(new AutoNatV2ServerProtocol(dialBack, new AutoNatV2ServerSettings { AllowPrivateAddresses = true })))
+            .BuildServiceProvider();
+        await using ILocalPeer server = serverProvider.GetRequiredService<IPeerFactory>().Create(serverIdentity);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await server.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
+        AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
+        await session.DisconnectAsync();
+        Multiaddress closed = $"/ip4/127.0.0.1/tcp/{ClosedPort()}/p2p/{serverIdentity.PeerId}";
+
+        Assert.That(result?.Reachability, Is.EqualTo(Reachability.Public));
+        // The dial-back connection never becomes a session, so a redial that fails mustn't wait for it.
+        Assert.That(async () => await client.DialAsync(closed, deadline.Token), Throws.InstanceOf<PeerConnectionException>());
     }
 
     [Test]
@@ -209,13 +240,18 @@ public class AutoNatTests
     }
 
     /// <summary>Dials back from a peer with the server's identity, without Identify.</summary>
-    private sealed class SameIdentityDialBack(IPeerFactory peers, Identity identity) : IAutoNatDialBack
+    private sealed class SameIdentityDialBack(IPeerFactory peers, Identity identity, bool keepOpen = false) : IAutoNatDialBack, IAsyncDisposable
     {
+        private readonly List<ILocalPeer> _kept = [];
+
         public bool CanDial(Multiaddress addr) => true;
 
         public async Task<DialStatus> DialBackAsync(PeerId peer, Multiaddress addr, ulong nonce, CancellationToken token)
         {
-            await using ILocalPeer twin = peers.Create(identity);
+            ILocalPeer twin = peers.Create(identity);
+            // A kept twin leaves its connection open until the test ends, as rust-libp2p keeps an idle one for 10 s.
+            if (keepOpen) lock (_kept) _kept.Add(twin);
+            await using ILocalPeer? owned = keepOpen ? null : twin;
             try
             {
                 ISession session = await twin.DialAsync(addr.Clone().Add<P2P>(peer.ToString()), token);
@@ -225,6 +261,11 @@ public class AutoNatTests
             {
                 return DialStatus.EDialError;
             }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            foreach (ILocalPeer twin in _kept) await twin.DisposeAsync();
         }
     }
 

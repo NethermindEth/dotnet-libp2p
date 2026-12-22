@@ -12,7 +12,7 @@ internal static class StrictProtobufReader
     private const int MaxVarintBytes = 9;
 
     /// <summary>Reads a message prefixed by its length as an unsigned varint, refusing a prefix that isn't minimal or is longer than nine bytes.</summary>
-    /// <exception cref="InvalidDataException">The length prefix is malformed or exceeds <paramref name="maxMessageLength"/>.</exception>
+    /// <exception cref="InvalidDataException">The length prefix is malformed or exceeds <paramref name="maxMessageLength"/>, or the message is malformed.</exception>
     public static async ValueTask<T> ReadStrictlyPrefixedProtobufAsync<T>(this IReader reader, MessageParser<T> parser, int maxMessageLength, CancellationToken token) where T : IMessage<T>
     {
         ulong length = 0;
@@ -37,6 +37,13 @@ internal static class StrictProtobufReader
         }
 
         using ReadResult message = await reader.ReadAsync((int)length, token: token).ConfigureAwait(false);
-        return parser.ParseFrom(message.OrThrow().Span);
+        try
+        {
+            return parser.ParseFrom(message.OrThrow().Span);
+        }
+        catch (InvalidProtocolBufferException e)
+        {
+            throw new InvalidDataException(e.Message, e);
+        }
     }
 }
