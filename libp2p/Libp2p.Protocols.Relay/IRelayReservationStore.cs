@@ -8,24 +8,25 @@ namespace Nethermind.Libp2p.Protocols.Relay;
 
 /// <summary>
 /// Stores relay slot reservations: which peer has a reservation and the session context
-/// the relay uses to open stop streams to that peer.
+/// the relay uses to open stop streams to that peer. Peers built from the same factory share one store,
+/// so every entry belongs to the relay that granted it.
 /// </summary>
 public interface IRelayReservationStore
 {
     /// <summary>
-    /// Adds or updates a reservation for the given peer. Called by the relay when it accepts a RESERVE.
+    /// Adds or updates a reservation for the given peer at the given relay. Called by the relay when it accepts a RESERVE.
     /// </summary>
-    void Add(PeerId peer, ulong expireUtcSeconds, IReadOnlyList<byte[]> addrs, byte[]? voucher, ISessionContext sessionContext);
+    void Add(PeerId relay, PeerId peer, ulong expireUtcSeconds, IReadOnlyList<byte[]> addrs, byte[]? voucher, ISessionContext sessionContext);
 
     /// <summary>
-    /// Tries to get the reservation and session for the given peer. Returns null if not found or expired.
+    /// Tries to get the reservation and session for the given peer at the given relay. Returns null if not found or expired.
     /// </summary>
-    ReservationEntry? TryGet(PeerId peer);
+    ReservationEntry? TryGet(PeerId relay, PeerId peer);
 
     /// <summary>
-    /// Removes the reservation for the given peer (e.g. when the connection closes).
+    /// Removes the reservation for the given peer at the given relay (e.g. when the connection closes).
     /// </summary>
-    void Remove(PeerId peer);
+    void Remove(PeerId relay, PeerId peer);
 }
 
 /// <summary>
