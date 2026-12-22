@@ -6,7 +6,6 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols.WebRtc.Internals;
 using NSubstitute;
 using SIPSorcery.Net;
-using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
 
@@ -291,7 +290,7 @@ public class WebRtcDirectIntegrationTests
     /// </summary>
     private sealed class Half : IDisposable
     {
-        private readonly BlockingCollection<UpgradeOptions> _requests = new();
+        private readonly System.Threading.Channels.Channel<UpgradeOptions> _requests = System.Threading.Channels.Channel.CreateUnbounded<UpgradeOptions>();
         // Fully qualified: Nethermind.Libp2p.Core has a Channel of its own.
         private readonly System.Threading.Channels.Channel<OpenedStream> _streams =
             System.Threading.Channels.Channel.CreateUnbounded<OpenedStream>();
@@ -329,7 +328,7 @@ public class WebRtcDirectIntegrationTests
         public TaskCompletionSource Session { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         /// <summary>Asks the transport to open one outbound stream, as a dialling protocol would.</summary>
-        public void RequestStream() => _requests.Add(new UpgradeOptions());
+        public void RequestStream() => _requests.Writer.TryWrite(new UpgradeOptions());
 
         public async Task<OpenedStream[]> NextStreamsAsync(int count, CancellationToken token)
         {
@@ -345,10 +344,9 @@ public class WebRtcDirectIntegrationTests
         public void Dispose()
         {
             _held.TrySetResult();
-            _requests.CompleteAdding();
+            _requests.Writer.TryComplete();
             _sessionStop.Cancel();
             _sessionStop.Dispose();
-            _requests.Dispose();
         }
 
         private INewConnectionContext CreateConnection(ILocalPeer peer)
@@ -370,7 +368,7 @@ public class WebRtcDirectIntegrationTests
             session.Peer.Returns(peer);
             session.State.Returns(State);
             session.Token.Returns(_sessionStop.Token);
-            session.DialRequests.Returns(_requests.GetConsumingEnumerable(_sessionStop.Token));
+            session.DialRequestsAsync.Returns(_requests.Reader.ReadAllAsync(_sessionStop.Token));
             session.Upgrade(Arg.Any<IChannel>(), Arg.Any<UpgradeOptions?>()).Returns(Record);
 
             return connection;

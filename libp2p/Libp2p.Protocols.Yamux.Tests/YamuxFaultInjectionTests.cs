@@ -553,7 +553,7 @@ public class YamuxFaultInjectionTests
             context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
             session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
             session.Id.Returns("fuzz-dialer");
-            session.DialRequests.Returns(dialRequests);
+            session.DialRequestsAsync.Returns(dialRequests.ToAsyncEnumerable());
             session.SubProtocols.Returns([protocol]);
             session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(_ => new TestChannel());
             return (context, session);

@@ -635,7 +635,7 @@ public class WebRtcDirectProtocol : ITransportProtocol
     /// <see cref="WebRtcDirectSctpMuxer"/>, the dialer through the data channels
     /// <see cref="RTCPeerConnection"/> allocates for it. The shape is
     /// <see cref="Quic.QuicProtocol"/>'s -- a transport that is its own muxer answers
-    /// <see cref="INewSessionContext.DialRequests"/> and upgrades each inbound stream.
+    /// <see cref="INewSessionContext.DialRequestsAsync"/> and upgrades each inbound stream.
     /// </summary>
     internal async Task RunSessionAsync(
         INewConnectionContext connectionContext,
@@ -655,11 +655,11 @@ public class WebRtcDirectProtocol : ITransportProtocol
         // after the stream has been built and negotiated.
         int liveInboundStreams = 0;
 
-        // Task.Run because DialRequests is a blocking enumerable: it parks the calling thread
-        // between requests rather than yielding it.
+        // Task.Run because a context that only implements the obsolete DialRequests gets a
+        // DialRequestsAsync that blocks its thread between requests.
         Task dialling = Task.Run(async () =>
         {
-            foreach (UpgradeOptions request in session.DialRequests)
+            await foreach (UpgradeOptions request in session.DialRequestsAsync)
             {
                 // Both open paths wait for the peer's DCEP ACK and this loop is serial, so a peer
                 // that withholds one ACK would otherwise park every later outbound stream behind it
@@ -724,7 +724,7 @@ public class WebRtcDirectProtocol : ITransportProtocol
 
         try
         {
-            // Either loop ending ends the connection: DialRequests completes when the session is
+            // Either loop ending ends the connection: DialRequestsAsync ends when the session is
             // disconnected, and the inbound sequence completes when the association goes away. The
             // streams already carried keep running until the connection itself is torn down.
             Task first = await Task.WhenAny(dialling, accepting);

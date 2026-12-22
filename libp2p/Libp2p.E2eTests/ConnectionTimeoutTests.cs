@@ -108,7 +108,7 @@ public class ConnectionTimeoutTests
             .BuildServiceProvider();
 
     private static Task<UpgradeOptions> NextRequestAsync(INewSessionContext session)
-        => Task.Run(() => session.DialRequests.First()).WaitAsync(TestTimeout);
+        => session.DialRequestsAsync.FirstAsync().AsTask().WaitAsync(TestTimeout);
 
     private sealed class DeadlineBuilder(IServiceProvider provider) : Libp2pPeerFactoryBuilder(provider)
     {

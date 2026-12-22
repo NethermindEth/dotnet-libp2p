@@ -468,7 +468,7 @@ public class YamuxOrderingFuzzTests
         context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
         session.Id.Returns("ordering-dialer");
-        session.DialRequests.Returns([new UpgradeOptions { SelectedProtocol = protocol }]);
+        session.DialRequestsAsync.Returns(new[] { new UpgradeOptions { SelectedProtocol = protocol } }.ToAsyncEnumerable());
         session.SubProtocols.Returns([protocol]);
         List<TestChannel> ups = [];
         session.Upgrade(Arg.Any<UpgradeOptions>()).Returns(_ =>

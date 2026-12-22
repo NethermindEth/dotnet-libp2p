@@ -11,7 +11,6 @@ using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Identify.Dto;
 using NSubstitute;
 using NUnit.Framework;
-using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Reflection;
 
@@ -120,7 +119,7 @@ public class IdentifyNotifierTests
 
     private sealed class TrackedPeer : IAsyncDisposable
     {
-        private readonly BlockingCollection<UpgradeOptions> _requests;
+        private readonly System.Threading.Channels.Channel<UpgradeOptions> _requests;
         private readonly IdentifyPushProtocol _push;
         public LocalPeer Peer { get; }
 
@@ -132,14 +131,14 @@ public class IdentifyNotifierTests
             Peer = new(TestPeers.Identity(identity), null, stack);
             LocalPeer.Session session = new(Peer);
             Peer.Sessions.Add(session);
-            _requests = (BlockingCollection<UpgradeOptions>)typeof(LocalPeer.Session)
+            _requests = (System.Threading.Channels.Channel<UpgradeOptions>)typeof(LocalPeer.Session)
                 .GetField("SubDialRequests", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(session)!;
             notifier.TrackChanges(Peer);
         }
 
         public ulong TakeSequence()
         {
-            Assert.That(_requests.TryTake(out UpgradeOptions? request), Is.True);
+            Assert.That(_requests.Reader.TryRead(out UpgradeOptions? request), Is.True);
             Assert.That(request!.SelectedProtocol, Is.SameAs(_push));
             request.CompletionSource!.TrySetResult(request.Argument);
             return (ulong)request.Argument!;

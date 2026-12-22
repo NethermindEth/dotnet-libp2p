@@ -9,7 +9,6 @@ using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols;
 using NUnit.Framework;
-using System.Collections.Concurrent;
 using System.Reflection;
 
 namespace Libp2p.E2eTests;
@@ -50,12 +49,12 @@ public class AutomaticIdentifyTests
         await using LocalPeer peer = (LocalPeer)factory.Create(TestPeers.Identity(1));
         LocalPeer.Session session = new(peer);
         peer.Sessions.Add(session);
-        var requests = (BlockingCollection<UpgradeOptions>)typeof(LocalPeer.Session)
+        var requests = (System.Threading.Channels.Channel<UpgradeOptions>)typeof(LocalPeer.Session)
             .GetField("SubDialRequests", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(session)!;
 
         peer.ListenAddresses.Add(TestPeers.Multiaddr(1));
 
-        Assert.That(requests.TryTake(out UpgradeOptions? request), Is.True);
+        Assert.That(requests.Reader.TryRead(out UpgradeOptions? request), Is.True);
         Assert.That(request!.SelectedProtocol, Is.SameAs(peer.GetProtocol<IdentifyPushProtocol>()));
         request.CompletionSource!.TrySetResult(request.Argument);
         await session.DisconnectAsync();
@@ -74,7 +73,7 @@ public class AutomaticIdentifyTests
         IPeerFactory factory = builder.Build();
         await using LocalPeer peer = (LocalPeer)factory.Create(TestPeers.Identity(1));
         LocalPeer.Session session = new(peer);
-        var requests = (BlockingCollection<UpgradeOptions>)typeof(LocalPeer.Session)
+        var requests = (System.Threading.Channels.Channel<UpgradeOptions>)typeof(LocalPeer.Session)
             .GetField("SubDialRequests", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(session)!;
         Task initialization = Task.CompletedTask;
         try
@@ -89,10 +88,10 @@ public class AutomaticIdentifyTests
                 initialization = (Task)peer.GetType().GetMethod("ConnectedTo", BindingFlags.NonPublic | BindingFlags.Instance)!
                     .Invoke(peer, [session, true])!;
             }
-            Assert.That(requests.Count, Is.EqualTo(mode == 0 ? 0 : 1));
+            Assert.That(requests.Reader.Count, Is.EqualTo(mode == 0 ? 0 : 1));
             if (mode != 0)
             {
-                Assert.That(requests.TryTake(out UpgradeOptions? request), Is.True);
+                Assert.That(requests.Reader.TryRead(out UpgradeOptions? request), Is.True);
                 Assert.That(request!.SelectedProtocol, Is.SameAs(push ? builder.SelectedPush : builder.SelectedIdentify));
                 request.CompletionSource!.TrySetResult(push ? request.Argument : null);
             }
