@@ -233,6 +233,10 @@ public class YamuxShutdownTests
         await remoteWire.Send(3, 0, 0, 0, pair.Token);
         await remoteWire.Send(2, 1, 0, 391, pair.Token);
         await localWire.WaitFrame(2, 2, 391, pair.Token);
+        // The receiver raises its own window only after its application has taken the delivered bytes; this wire
+        // hides that update by rewriting its length to 0. Wait for it, or the hand-granted credit below can let the
+        // last frame arrive while the receiver's window is still 0, and the receiver aborts the stream.
+        await remoteWire.WaitFrame(1, 0, 0, pair.Token);
         int remaining = bytes.Length + negotiationBytes - YamuxProtocol.ProtocolInitialWindowSize;
         await remoteWire.Send(1, 0, id, remaining, pair.Token);
         Assert.That(await receive.WaitAsync(pair.Token), Is.EqualTo(bytes));
