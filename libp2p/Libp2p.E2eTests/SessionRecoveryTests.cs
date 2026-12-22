@@ -7,6 +7,7 @@ using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Protocols;
 using NUnit.Framework;
+using System.Net.Quic;
 
 namespace Nethermind.Libp2p.E2eTests;
 
@@ -58,6 +59,9 @@ public class SessionRecoveryTests
     [TestCase("/ip4/127.0.0.1/udp/0/quic-v1")]
     public async Task RecoverWhenAProtocolClosesASessionTheRemoteDropped(string listenAddress)
     {
+        if (listenAddress.EndsWith("/quic-v1") && !QuicListener.IsSupported)
+            Assert.Inconclusive("QUIC is not supported in this environment.");
+
         using ServiceProvider services = new ServiceCollection()
             .AddLibp2p(builder => builder.WithQuic().AddProtocol<HeldStreamProtocol>()
                 .WithSessionRecovery(new SessionRecoveryOptions(retryDelay: _ => TimeSpan.Zero)))
