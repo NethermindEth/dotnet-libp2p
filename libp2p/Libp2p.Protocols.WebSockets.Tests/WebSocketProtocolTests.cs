@@ -9,6 +9,10 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.AutoTls;
 using System.Diagnostics;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace Libp2p.Protocols.WebSockets.Tests;
@@ -155,6 +159,97 @@ public class WebSocketProtocolTests
         Assert.That(refusal!.Message, Does.Not.Contain("missing a peer id"));
     }
 
+    [Test]
+    public async Task ProbeSetFollowsSiblingListenersAfterBinding()
+    {
+        ImmediateProvider provider = new();
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider>(provider)
+            .Configure<AutoTlsOptions>(options => options.AnnouncedAddresses = ["/ip4/1.1.1.1/tcp/443/wss"])
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+        await using ILocalPeer listener = services.GetRequiredService<IPeerFactory>().Create();
+        Multiaddress tcp = "/ip4/1.1.1.1/tcp/4001";
+        Multiaddress quic = "/ip4/1.1.1.1/udp/4001/quic-v1";
+        listener.ListenAddresses.Add(tcp);
+        await listener.StartListenAsync(["/ip4/127.0.0.1/tcp/0/wss"]);
+        await WaitUntil(() => listener.ListenAddressesSnapshot.Any(a => a.Has<DNS4>()));
+        Assert.That(provider.Probes, Is.EqualTo(new[] { tcp }));
+
+        listener.ListenAddresses.Add(quic);
+        await WaitUntil(() => provider.Probes?.Count == 2);
+        Assert.That(provider.Probes, Is.EqualTo(new[] { tcp, quic }));
+        listener.ListenAddresses.Remove(tcp);
+        await WaitUntil(() => provider.Probes?.Count == 1);
+        Assert.That(provider.Probes, Is.EqualTo(new[] { quic }));
+    }
+
+    [Test]
+    public async Task AForgeWildcardCertificateAuthenticatesThePublishedWebSocketHost()
+    {
+        Identity identity = new();
+        using X509Certificate2 issued = ImmediateProvider.SelfSignedFor($"*.{AutoTlsDomain.GetPeerDomain(identity.PeerId)}");
+        // Schannel needs a named key. The default PKCS#12 import deletes it on disposal.
+        using X509Certificate2 certificate = X509CertificateLoader.LoadPkcs12(issued.Export(X509ContentType.Pkcs12), null);
+        await using ServiceProvider services = new ServiceCollection()
+            .AddSingleton<ITlsCertificateProvider>(new ImmediateProvider(certificate))
+            .Configure<AutoTlsOptions>(options => options.AnnouncedAddresses =
+                [Multiaddress.Decode("/ip4/1.1.1.1/tcp/443/wss"), Multiaddress.Decode("/ip4/1.1.1.1/tcp/4001")])
+            .AddLibp2p<WebSocketBuilder>()
+            .BuildServiceProvider();
+        await using ILocalPeer listener = services.GetRequiredService<IPeerFactory>().Create(identity);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        Multiaddress bound = Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss");
+        await listener.StartListenAsync([bound], deadline.Token);
+        await WaitUntil(() => listener.ListenAddressesSnapshot.Any(a => a.Has<DNS4>()));
+        Uri published = WebSocketProtocol.ToUri(listener.ListenAddressesSnapshot.Single());
+
+        // Route only the TCP socket to Kestrel's ephemeral port. TLS still uses the published name.
+        SslPolicyErrors? validation = null;
+        using HttpMessageInvoker transport = new(new SocketsHttpHandler
+        {
+            UseProxy = false,
+            ConnectCallback = async (_, token) =>
+            {
+                Socket socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+                try
+                {
+                    await socket.ConnectAsync(WebSocketProtocol.ToListenEndpoint(bound), token);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }
+                catch
+                {
+                    socket.Dispose();
+                    throw;
+                }
+            },
+            SslOptions =
+            {
+                CertificateChainPolicy = new()
+                {
+                    TrustMode = X509ChainTrustMode.CustomRootTrust,
+                    CustomTrustStore = { certificate },
+                    RevocationMode = X509RevocationMode.NoCheck,
+                },
+                RemoteCertificateValidationCallback = (_, presented, _, errors) =>
+                {
+                    validation = errors;
+                    return errors == SslPolicyErrors.None && certificate.Equals(presented);
+                },
+            },
+        });
+
+        using ClientWebSocket client = new();
+        await client.ConnectAsync(published, transport, deadline.Token);
+        Assert.That(client.State, Is.EqualTo(WebSocketState.Open));
+        Assert.That(validation, Is.EqualTo(SslPolicyErrors.None));
+
+        using ClientWebSocket wrongHost = new();
+        Uri other = new UriBuilder(published) { Host = "wrong.invalid" }.Uri;
+        Assert.ThrowsAsync<WebSocketException>(() => wrongHost.ConnectAsync(other, transport, deadline.Token));
+        Assert.That(validation, Is.EqualTo(SslPolicyErrors.RemoteCertificateNameMismatch));
+    }
+
     /// <summary>
     /// The broker dials the probe addresses before it publishes the challenge, so a secure WebSocket
     /// endpoint cannot be among them however it was supplied -- including straight from
@@ -179,6 +274,7 @@ public class WebSocketProtocolTests
             .WaitAsync(TimeSpan.FromSeconds(30));
 
         await WaitUntil(() => provider.ConfigureCount >= 2, attempts: 300);
+        Assert.That(provider.ProbePeer, Is.SameAs(listener));
         Assert.That(provider.Probes!.Select(a => a.ToString()), Is.EqualTo(new[] { reachable.ToString() }),
             "the endpoint being certified was offered as its own probe");
     }
@@ -203,9 +299,7 @@ public class WebSocketProtocolTests
         await listener.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0/wss")])
             .WaitAsync(TimeSpan.FromSeconds(30));
 
-        // Waiting for selection to report, not for the identity call that precedes it: discovery
-        // polls for ten seconds, and watching Probes for non-null would see the identity call and
-        // return while discovery was still running.
+        // The identity call precedes the initial probe snapshot.
         await WaitUntil(() => provider.ConfigureCount >= 2, attempts: 300);
 
         Assert.That(provider.ConfigureCount, Is.GreaterThanOrEqualTo(2), "probe selection never reported");
@@ -227,9 +321,9 @@ public class WebSocketProtocolTests
     }
 
     /// <summary>A provider that already holds a certificate, as a node with a cached one would.</summary>
-    private sealed class ImmediateProvider : ITlsCertificateProvider
+    private sealed class ImmediateProvider(X509Certificate2? certificate = null) : ITlsCertificateProvider
     {
-        public X509Certificate2 Current { get; } = SelfSigned();
+        public X509Certificate2 Current { get; } = certificate ?? SelfSignedFor();
         X509Certificate2? ITlsCertificateProvider.Current => Current;
         public event Action<X509Certificate2>? CertificateChanged;
 
@@ -237,6 +331,7 @@ public class WebSocketProtocolTests
 
         /// <summary>What the broker was asked to dial, or null if it was never asked.</summary>
         public IReadOnlyList<Multiaddress>? Probes { get; private set; }
+        public ILocalPeer? ProbePeer { get; private set; }
         public Identity? ConfiguredIdentity { get; private set; }
 
         /// <summary>
@@ -253,6 +348,13 @@ public class WebSocketProtocolTests
             return Task.FromResult(Current);
         }
 
+        public IDisposable? RegisterListener(ILocalPeer peer, IReadOnlyList<Multiaddress> announcedAddresses)
+        {
+            if (announcedAddresses.Count != 0) ProbePeer = peer;
+            Configure(peer.Identity, announcedAddresses);
+            return null;
+        }
+
         public void Configure(Identity identity, IReadOnlyList<Multiaddress> announcedAddresses)
         {
             ConfiguredIdentity = identity;
@@ -260,13 +362,13 @@ public class WebSocketProtocolTests
             Interlocked.Increment(ref _configured);
         }
 
-        internal static X509Certificate2 SelfSignedFor() => SelfSigned();
-
-        private static X509Certificate2 SelfSigned()
+        internal static X509Certificate2 SelfSignedFor(string dnsName = "*.libp2p.direct")
         {
-            using System.Security.Cryptography.ECDsa key = System.Security.Cryptography.ECDsa.Create();
-            CertificateRequest request = new(
-                "CN=*.libp2p.direct", key, System.Security.Cryptography.HashAlgorithmName.SHA256);
+            using ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            CertificateRequest request = new("CN=*.libp2p.direct", key, HashAlgorithmName.SHA256);
+            SubjectAlternativeNameBuilder names = new();
+            names.AddDnsName(dnsName);
+            request.CertificateExtensions.Add(names.Build());
             return request.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(90));
         }
     }
@@ -303,9 +405,8 @@ public class WebSocketProtocolTests
     }
 
     /// <summary>
-    /// A public endpoint with only WSS announced has nothing the broker can dial, so probe discovery
-    /// polls for its full ten seconds and finds nothing. A certificate already held must not sit
-    /// behind that wait: the identity is all the provider needs to find it.
+    /// A public endpoint with only WSS announced has nothing the broker can dial. The identity
+    /// alone lets a provider serve an existing certificate while it waits for another listener.
     /// </summary>
     [Test]
     public async Task ACachedCertificateIsNotHeldBehindProbeDiscovery()
@@ -329,7 +430,6 @@ public class WebSocketProtocolTests
 
         Assert.That(listener.ListenAddresses, Is.Not.Empty, "nothing was ever published");
 
-        // Ten seconds is the probe poll. Anything near it means the certificate waited on it.
         Assert.That(published.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)),
             "the cached certificate was held behind probe discovery");
 

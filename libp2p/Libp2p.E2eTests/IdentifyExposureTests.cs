@@ -16,7 +16,6 @@ using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.Identify.Dto;
 using NSubstitute;
 using NUnit.Framework;
-using System.Collections.ObjectModel;
 
 namespace Libp2p.E2eTests;
 
@@ -44,6 +43,31 @@ public class IdentifyExposureTests
             Assert.That(message.ListenAddrs, Is.EqualTo(new[] { ByteString.CopyFrom(privateIPv4.ToBytes()), ByteString.CopyFrom(privateIPv6.ToBytes()) }));
             Assert.That(record.Addresses.Select(a => a.Multiaddr), Is.EqualTo(listeners.Select(a => ByteString.CopyFrom(a.ToBytes()))));
         }
+    }
+
+    /// <summary>
+    /// A listener revising its address removes the old one and then adds the new one. Identify
+    /// reading in between must see the revision whole, not the empty list.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task IdentifyDoesNotReadAListenAddressHalfwayThroughARevision(bool push)
+    {
+        Multiaddress revised = "/ip4/192.168.1.6/tcp/4001";
+        await using RevisingListener listener = await RevisingListener.StartAsync(TestPeers.Identity(91), "/ip4/192.168.1.5/tcp/4001");
+        ProtocolStackSettings stack = new() { Protocols = [] };
+        ISessionContext context = Substitute.For<ISessionContext>();
+        context.Peer.Returns(listener.Peer);
+        context.State.Returns(new State { RemoteAddress = "/ip4/127.0.0.1/tcp/4001" });
+        Channel channel = new();
+        Task? send = null;
+
+        listener.ReadWhileRevising(revised, () => send = push
+            ? new IdentifyPushProtocol(stack).DialAsync(channel, context, 1)
+            : new IdentifyProtocol(stack).ListenAsync(channel, context));
+        Identify message = await ReceiveAsync(channel, send!);
+
+        Assert.That(message.ListenAddrs, Is.EqualTo(new[] { ByteString.CopyFrom(revised.ToBytes()) }));
     }
 
     /// <summary>
@@ -325,9 +349,16 @@ public class IdentifyExposureTests
         Task send = push
             ? new IdentifyPushProtocol(stack).DialAsync(channel, context, 1)
             : new IdentifyProtocol(stack).ListenAsync(channel, context);
-        Identify message = await channel.Reverse.ReadPrefixedProtobufAsync(Identify.Parser);
+        return await ReceiveAsync(channel, send);
+    }
+
+    /// <summary>Reads the message Identify sent, or throws what it threw instead of waiting for a write that never comes.</summary>
+    private static async Task<Identify> ReceiveAsync(Channel channel, Task send)
+    {
+        Task<Identify> read = channel.Reverse.ReadPrefixedProtobufAsync(Identify.Parser).AsTask();
+        await Task.WhenAny(read, send);
         await send;
-        return message;
+        return await read;
     }
 
     private static ISessionContext SenderContext(Identity identity, params Multiaddress[] listenAddresses)
@@ -335,7 +366,7 @@ public class IdentifyExposureTests
         ISessionContext context = Substitute.For<ISessionContext>();
         ILocalPeer peer = Substitute.For<ILocalPeer>();
         peer.Identity.Returns(identity);
-        peer.ListenAddresses.Returns(new ObservableCollection<Multiaddress>(listenAddresses));
+        peer.ListenAddressesSnapshot.Returns(listenAddresses);
         context.Peer.Returns(peer);
         context.State.Returns(new State { RemoteAddress = "/ip4/127.0.0.1/tcp/4001" });
         return context;

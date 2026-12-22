@@ -14,6 +14,10 @@ public interface ISession
     PeerId RemotePeerId => RemoteAddress.GetPeerId()
         ?? throw new InvalidOperationException("The session's remote address does not contain a destination peer id.");
     Multiaddress RemoteAddress { get; }
+    /// <summary>The local transport endpoint, when available.</summary>
+    Multiaddress? LocalAddress => null;
+    /// <summary>The direction of the transport connection, independent of stream roles.</summary>
+    ConnectionDirection Direction => ConnectionDirection.Unknown;
     Activity? Activity { get; }
 
     /// <summary>Whether this session has successfully completed initialization.</summary>

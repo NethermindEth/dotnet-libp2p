@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
-using System.Collections.ObjectModel;
 using Libp2p.Protocols.KadDht;
 using Libp2p.Protocols.KadDht.Integration;
 using Libp2p.Protocols.KadDht.Storage;
@@ -25,10 +24,7 @@ public class ProviderAnnouncementTests
         var localPeer = Substitute.For<ILocalPeer>();
         var identity = new Identity(new byte[32]);
         localPeer.Identity.Returns(identity);
-        localPeer.ListenAddresses.Returns(new ObservableCollection<Multiaddress>
-        {
-            Multiaddress.Decode($"/ip4/127.0.0.1/tcp/4001/p2p/{identity.PeerId}")
-        });
+        localPeer.ListenAddressesSnapshot.Returns([Multiaddress.Decode($"/ip4/127.0.0.1/tcp/4001/p2p/{identity.PeerId}")]);
         var remotePeer = new Identity(Enumerable.Repeat((byte)1, 32).ToArray()).PeerId;
         var session = Substitute.For<ISession>();
         localPeer.DialAsync(remotePeer, Arg.Any<CancellationToken>()).Returns(session);

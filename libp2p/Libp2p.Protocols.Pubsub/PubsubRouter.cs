@@ -213,7 +213,9 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
     /// <summary>
     /// Perform only synchronous checks here. Return <see cref="MessageValidity.Deferred"/> to
     /// request admission to the bounded pending store; start asynchronous work in
-    /// <see cref="OnDeferredMessage"/>. Do not mutate the message.
+    /// <see cref="OnDeferredMessage"/>. Do not mutate the message. A callback that throws is logged
+    /// as a warning and counts as <see cref="MessageValidity.Ignored"/>, so its message ID is cached.
+    /// A topic with its own <see cref="ITopic.Validator"/> uses that instead.
     /// </summary>
     public Func<PeerId, Message, MessageValidity>? VerifyMessage = null;
 
@@ -376,10 +378,7 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
         {
             throw new ArgumentOutOfRangeException(nameof(PubsubSettings.PendingValidationTimeout));
         }
-        if (_settings.DefaultSignaturePolicy is PubsubSettings.SignaturePolicy.StrictNoSign && _settings.GetMessageId == PubsubSettings.ConcatFromAndSeqno)
-        {
-            throw new InvalidOperationException("StrictNoSign requires a custom GetMessageId function.");
-        }
+        EnsureSignaturePolicySupported(_settings.DefaultSignaturePolicy);
 
         if (_settings.DirectConnectPeriod <= 0)
         {
@@ -408,7 +407,8 @@ public partial class PubsubRouter : IRoutingStateContainer, IDisposable, IAsyncD
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            logger?.LogDebug($"Running pubsub for {string.Join(",", localPeer.ListenAddresses)}");
+            if (logger?.IsEnabled(LogLevel.Debug) == true)
+                logger.LogDebug($"Running pubsub for {string.Join(",", localPeer.ListenAddressesSnapshot)}");
 
             if (this.localPeer is not null)
             {

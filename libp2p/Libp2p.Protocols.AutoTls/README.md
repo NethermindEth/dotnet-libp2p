@@ -24,7 +24,8 @@ against a name it covers.
 ## Usage
 
 `WebSocketPeerFactoryBuilder` is the derived builder shown in the
-`Nethermind.Libp2p` package README.
+`Nethermind.Libp2p` package README. Start the .NET host so the registered
+AutoTLS hosted service can load and renew certificates.
 
 ```csharp
 using Microsoft.Extensions.DependencyInjection;
@@ -38,9 +39,8 @@ services
         opts.AcmeDirectoryUrl = AutoTlsOptions.StagingAcmeDirectoryUrl; // for testing
     });
 
-// Bind the address the node is reachable on. The listener configures the provider
-// itself, and the TCP listener gives the broker something to dial while the WSS
-// listener has no certificate yet.
+// Have a public peer dial the TCP listener so AutoTLS can confirm inbound
+// connectivity before requesting the first certificate.
 await localPeer.StartListenAsync([
     Multiaddress.Decode($"/ip4/{publicIp}/tcp/4001"),
     Multiaddress.Decode($"/ip4/{publicIp}/tcp/443/wss"),
@@ -67,36 +67,50 @@ Set `AnnouncedAddresses` for a node behind a port mapping. Its secure WebSocket
 entry is the endpoint that gets named and announced, external port included, and
 its entries are what the broker is asked to dial.
 
-### Holding issuance back until the node is reachable
+### When issuance starts
 
-The broker probes before it publishes, and a failed probe still spends a rate-limit
-allowance. Register an `IAutoTlsReachabilityGate` to defer issuance until
-reachability is known:
+The broker dials the peer before publishing the DNS challenge. To avoid spending
+an order on an unreachable node, the WSS listener waits for a direct, initialized
+inbound session from a public IP on one of the proposed TCP or QUIC v1 endpoints.
+The local IP, port and transport must match. Connections from the same IP do
+not count. An existing session counts if it is still open. This provides
+evidence of inbound connectivity. The broker still makes its own dial-back.
+Each renewal checks again. A valid cached certificate is served while the check
+is pending.
+
+On a quiet node the wait can last indefinitely. Have a public peer dial the TCP
+or QUIC listener first. If the node only receives WSS traffic, arrange a
+periodic inbound TCP or QUIC connection or supply a gate so renewal can run
+before the certificate expires.
+
+For a port mapping, DNS probe or external reachability service, register an
+`IAutoTlsReachabilityGate` that checks the advertised endpoints. This replaces
+the inbound check. Setting `AnnouncedAddresses` alone cannot establish that an
+external address maps to the local socket.
 
 ```csharp
 services.AddSingleton<IAutoTlsReachabilityGate, MyAutoNatGate>();
 ```
 
-Registering none is permissive, which is what a node on a known-good public address
-wants. A certificate already held keeps being served even if reachability is lost.
+AutoTLS uses the probes from the most recently registered listener that is still
+active. When that listener unregisters, the next most recent registration takes
+over. With no active registration, AutoTLS falls back to the addresses supplied
+through `Configure(identity, addresses)`. Callers that supply those addresses must
+verify reachability themselves unless they register a custom gate.
 
 ## Behavior
 
 - On startup, a stored certificate (if any) is loaded from
   `CertificateStorePath` (default: `<AppContext.BaseDirectory>/autotls`).
-- If no stored cert, or its remaining validity is less than `RenewBefore`
-  (default 30 days), an issuance is started: ACME order, DNS-01 challenge,
-  broker submission, validation, finalize, save.
+- When a certificate is missing or within `RenewBefore` of expiry (default
+  30 days), the manager waits for reachability before placing an ACME order.
+  The broker publishes the DNS-01 challenge and the manager completes the
+  order and saves the certificate.
 - After issuance the manager sleeps until the next renewal window.
 - Failures back off exponentially up to `MaxRetryDelay` (default 1 hour).
 
 ## Caveats
 
-- **Public reachability is required.** The p2p-forge broker dials the
-  multiaddrs you supply before publishing the DNS-01 TXT record. Issuance
-  will fail on unreachable nodes. Register an `IAutoTlsReachabilityGate` to
-  hold issuance back until something, such as an AutoNAT v2 client, can say
-  whether the node is reachable.
 - **The broker needs an address that already serves.** It dials before it
   issues, so the WSS listener being certified cannot be its own probe: it has
   no certificate yet. A public TCP or QUIC listener, or an explicit
@@ -105,9 +119,8 @@ wants. A certificate already held keeps being served even if reachability is los
 - **Let's Encrypt rate limits apply** (~50 certs / week / registered domain).
   The on-disk store prevents re-issuance churn across restarts; do not delete
   it casually.
-- **HTTP peer-id auth is implemented to spec but unverified against a live
-  broker** in this PR. Test against staging
-  (`AutoTlsOptions.StagingAcmeDirectoryUrl`) before pointing at production.
+- **Test against staging** (`AutoTlsOptions.StagingAcmeDirectoryUrl`) before
+  pointing at production.
 - **WSS requires a public WebSocket listen address.** A listener on a
   loopback, private or link-local address is announced as the literal it bound
   to, because the forge serves no record for it.
@@ -118,6 +131,21 @@ wants. A certificate already held keeps being served even if reachability is los
   needs an address.
 - **A `/wss` address appears in `ListenAddresses` only once the listener can
   serve it.** Before that the listener is bound but unadvertised.
+
+## Testing with p2p-forge
+
+From the repository root, run the following with Bash, .NET 10 and Docker
+configured for Linux containers.
+
+```sh
+bash libp2p/Libp2p.Protocols.WebSockets.Tests/test-forge.sh
+```
+
+The explicit test runs the upstream p2p-forge broker on isolated loopback,
+submits a fresh challenge, and checks its DNS TXT record after peer ID
+authentication and a TCP dial-back. It uses no public DNS or ACME account.
+The regular WebSockets suite checks a local WSS handshake with the published
+hostname and rejects a different hostname.
 
 ## References
 

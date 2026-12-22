@@ -23,7 +23,8 @@ public partial class LocalPeer
 
         public string Id { get; } = Interlocked.Increment(ref SessionIdCounter).ToString();
         public State State { get; } = new();
-        internal ConnectionDirection Direction { get; set; }
+        public ConnectionDirection Direction { get; internal set; }
+        public Multiaddress? LocalAddress => State.LocalAddress;
         public Activity? Activity { get; } = activity;
 
         public Multiaddress RemoteAddress => State.RemoteAddress ?? throw new Libp2pException("Session contains uninitialized remote address.");

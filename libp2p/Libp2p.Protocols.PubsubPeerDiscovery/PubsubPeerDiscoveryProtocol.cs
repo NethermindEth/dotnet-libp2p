@@ -11,7 +11,7 @@ namespace Nethermind.Libp2p.Protocols;
 public class PubsubPeerDiscoveryProtocol(PubsubRouter pubSubRouter, IPeerStore peerStore, PubsubPeerDiscoverySettings settings, ILocalPeer peer, ILoggerFactory? loggerFactory = null) : IDiscoveryProtocol, IDisposable, IAsyncDisposable
 {
     private readonly PubsubRouter _pubSubRouter = pubSubRouter;
-    private IReadOnlyList<Multiaddress> _localPeerAddrs = [];
+    private Func<IReadOnlyList<Multiaddress>> _localPeerAddrs = () => [];
     private PeerId? localPeerId;
     private ITopic[]? topics;
     private readonly PubsubPeerDiscoverySettings _settings = settings;
@@ -26,6 +26,8 @@ public class PubsubPeerDiscoveryProtocol(PubsubRouter pubSubRouter, IPeerStore p
     /// Subscribes to the discovery topics and broadcasts the addresses in <paramref name="localPeerAddrs"/>
     /// unless <see cref="PubsubPeerDiscoverySettings.ListenOnly"/> is set.
     /// Addresses without a destination peer ID are advertised with the local peer ID.
+    /// The list is read on each broadcast. Passing the peer's own <see cref="ILocalPeer.ListenAddresses"/> reads
+    /// <see cref="ILocalPeer.ListenAddressesSnapshot"/> instead, because listeners change that collection from their own threads.
     /// Discovery stops when <paramref name="token"/> is cancelled or when it is disposed; the router and peer store are not disposed.
     /// </summary>
     public Task StartDiscoveryAsync(IReadOnlyList<Multiaddress> localPeerAddrs, CancellationToken token = default)
@@ -39,8 +41,8 @@ public class PubsubPeerDiscoveryProtocol(PubsubRouter pubSubRouter, IPeerStore p
                 throw new InvalidOperationException("Discovery has been already started");
             }
 
-            _localPeerAddrs = localPeerAddrs;
-            localPeerId = localPeerAddrs.First().GetPeerId() ?? peer.Identity.PeerId;
+            _localPeerAddrs = ReferenceEquals(localPeerAddrs, peer.ListenAddresses) ? () => peer.ListenAddressesSnapshot : () => localPeerAddrs;
+            localPeerId = _localPeerAddrs().First().GetPeerId() ?? peer.Identity.PeerId;
 
             topics = _settings.Topics.Select(topic =>
             {
@@ -135,7 +137,7 @@ public class PubsubPeerDiscoveryProtocol(PubsubRouter pubSubRouter, IPeerStore p
                 PublicKey = identity.PublicKey.ToByteString(),
                 Addrs =
                 {
-                    _localPeerAddrs
+                    _localPeerAddrs()
                         .Select(address => address.GetPeerId() is null
                             ? address.Clone().Add<P2P>(identity.PeerId.ToString())
                             : address)
