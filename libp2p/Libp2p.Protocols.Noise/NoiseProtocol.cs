@@ -21,17 +21,25 @@ namespace Nethermind.Libp2p.Protocols;
 /// </summary>
 public class NoiseProtocol : IConnectionProtocol
 {
-    private readonly Protocol _protocol = new(
+    private static readonly Protocol _protocol = new(
             HandshakePattern.XX,
             CipherFunction.ChaChaPoly,
             HashFunction.Sha256
         );
 
+    private readonly Func<bool, KeyPair, HandshakeState> _createHandshake;
     private readonly ILogger? _logger;
 
     public NoiseProtocol(MultiplexerSettings? multiplexerSettings = null, ILoggerFactory? loggerFactory = null)
+        : this((initiator, localStatic) => _protocol.Create(initiator, s: localStatic.PrivateKey), loggerFactory?.CreateLogger<NoiseProtocol>())
     {
-        _logger = loggerFactory?.CreateLogger<NoiseProtocol>();
+    }
+
+    /// <summary>Runs the libp2p Noise exchange over another XX-shaped handshake.</summary>
+    internal NoiseProtocol(Func<bool, KeyPair, HandshakeState> createHandshake, ILogger? logger)
+    {
+        _createHandshake = createHandshake;
+        _logger = logger;
     }
 
     private NoiseExtensions _extensions => new()
@@ -57,7 +65,7 @@ public class NoiseProtocol : IConnectionProtocol
         ArgumentNullException.ThrowIfNull(context.State.RemoteAddress);
 
         using KeyPair clientStatic = KeyPair.Generate();
-        using HandshakeState handshakeState = _protocol.Create(true, s: clientStatic.PrivateKey);
+        using HandshakeState handshakeState = _createHandshake(true, clientStatic);
 
         var msg0 = EncodeHandshakeMessage(handshakeState, default);
         await downChannel.WriteAsync(msg0.Frame, context.Token).OrThrow();
@@ -143,9 +151,7 @@ public class NoiseProtocol : IConnectionProtocol
         ArgumentNullException.ThrowIfNull(context.State.RemoteAddress);
 
         using KeyPair serverStatic = KeyPair.Generate();
-        using HandshakeState handshakeState =
-            _protocol.Create(false,
-                s: serverStatic.PrivateKey);
+        using HandshakeState handshakeState = _createHandshake(false, serverStatic);
 
         await ReadHandshakeMessageAsync(downChannel, handshakeState, context.Token);
 

@@ -20,4 +20,14 @@ public interface ILibp2pPeerFactoryBuilder : IPeerFactoryBuilder
 
     public ILibp2pPeerFactoryBuilder WithRelay();
     public ILibp2pPeerFactoryBuilder WithQuic();
+
+    /// <summary>
+    /// Offers the experimental hybrid post-quantum Noise handshake before the other security protocols.
+    /// </summary>
+    /// <param name="allowFallback">
+    /// Whether to also offer <c>/noise</c> and TLS, for peers without the hybrid handshake. The negotiation is not
+    /// authenticated, so an attacker on the path can force that fallback. Pass <c>false</c> to refuse such
+    /// connections instead.
+    /// </param>
+    public ILibp2pPeerFactoryBuilder WithNoiseHfs(bool allowFallback = true) => throw new NotSupportedException();
 }

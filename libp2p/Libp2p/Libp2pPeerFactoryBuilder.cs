@@ -24,6 +24,7 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(QuicProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(P2pCircuitProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(NoiseProtocol))]
+    [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(NoiseHfsProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(YamuxProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(MultistreamProtocol))]
     [DynamicDependency(DynamicallyAccessedMemberTypes.PublicMethods, typeof(PingProtocol))]
@@ -38,6 +39,8 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
     private bool addPubsub;
     private bool addRelay;
     private bool addQuic;
+    private bool addNoiseHfs;
+    private bool requireNoiseHfs;
 
     /// <summary>
     /// Exposes the service collection for protocol integration.
@@ -74,6 +77,15 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
         return this;
     }
 
+    /// <inheritdoc />
+    public ILibp2pPeerFactoryBuilder WithNoiseHfs(bool allowFallback = true)
+    {
+        EnsureConfigurable();
+        addNoiseHfs = true;
+        requireNoiseHfs = !allowFallback;
+        return this;
+    }
+
     /// <summary>The default Identify protocol, or null to omit it.</summary>
     protected virtual ProtocolRef? Identify() => Get<IdentifyProtocol>(ProtocolLimits.Identify);
 
@@ -90,7 +102,9 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
     protected virtual ProtocolRef[] DatagramTransports() => addQuic ? [Get<QuicProtocol>()] : [];
 
     /// <summary>Security protocols offered on stream transports, in negotiation order.</summary>
-    protected virtual ProtocolRef[] Encryption() => enforcePlaintext ? [Get<PlainTextProtocol>()] : [Get<NoiseProtocol>(), Get<TlsProtocol>()];
+    protected virtual ProtocolRef[] Encryption() => enforcePlaintext ? [Get<PlainTextProtocol>()]
+        : requireNoiseHfs ? [Get<NoiseHfsProtocol>()]
+        : [.. addNoiseHfs ? [Get<NoiseHfsProtocol>()] : Array.Empty<ProtocolRef>(), Get<NoiseProtocol>(), Get<TlsProtocol>()];
 
     /// <summary>Stream multiplexers, in negotiation order.</summary>
     protected virtual ProtocolRef[] Muxers() => [Get<YamuxProtocol>()];
@@ -145,6 +159,11 @@ public class Libp2pPeerFactoryBuilder : PeerFactoryBuilderBase<Libp2pPeerFactory
         Connect(commonAppProtocolSelector, apps);
 
         ProtocolRef[] datagramTransports = DatagramTransports();
+        if (requireNoiseHfs && (datagramTransports.Length != 0 || encryption.Any(p => p.Protocol is not NoiseHfsProtocol)))
+        {
+            throw new InvalidOperationException("WithNoiseHfs(allowFallback: false) requires every connection to use the hybrid handshake, but this peer also offers plaintext, another security protocol, or a transport with its own, such as QUIC or WebRTC.");
+        }
+
         Connect(datagramTransports, commonAppProtocolSelector);
         // Relayed transports come first: a relay address also matches the transport used to reach the relay.
         return [.. relayTransports, .. streamTransports, .. datagramTransports];
