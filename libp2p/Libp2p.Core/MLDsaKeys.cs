@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Demerzel Solutions Limited
 // SPDX-License-Identifier: MIT
 
+using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.Nist;
+using Org.BouncyCastle.Asn1.X509;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.Parameters;
 using Org.BouncyCastle.Crypto.Signers;
@@ -26,6 +29,9 @@ namespace Nethermind.Libp2p.Core;
 internal static class MLDsaKeys
 {
     private static readonly MLDsaParameters DefaultParameters = MLDsaParameters.ml_dsa_65;
+
+    private static readonly DerObjectIdentifier[] Algorithms =
+        [NistObjectIdentifiers.id_ml_dsa_44, NistObjectIdentifiers.id_ml_dsa_65, NistObjectIdentifiers.id_ml_dsa_87];
 
     private static readonly (MLDsaParameters Parameters, int SignatureLength)[] ParameterSets =
     [
@@ -82,21 +88,32 @@ internal static class MLDsaKeys
     public static MLDsaPublicKeyParameters ParsePublicKey(ReadOnlySpan<byte> spki)
     {
         byte[] bytes = spki.ToArray();
-        AsymmetricKeyParameter key;
+        SubjectPublicKeyInfo info;
         try
         {
-            key = PublicKeyFactory.CreateKey(bytes);
+            info = SubjectPublicKeyInfo.GetInstance(bytes);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
             throw new ArgumentException("Not a DER SubjectPublicKeyInfo.", e);
         }
 
-        if (key is not MLDsaPublicKeyParameters publicKey)
+        // Checked before the key is built: the factory builds every key type it knows,
+        // and for DSA that is an exponentiation as long as the sender likes.
+        if (!Algorithms.Contains(info.Algorithm.Algorithm))
         {
             throw new ArgumentException("The PKIX key type only accepts ML-DSA public keys.");
         }
-        RequirePureMLDsa(publicKey.Parameters);
+
+        MLDsaPublicKeyParameters publicKey;
+        try
+        {
+            publicKey = (MLDsaPublicKeyParameters)PublicKeyFactory.CreateKey(info);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            throw new ArgumentException("Not a valid ML-DSA public key.", e);
+        }
         if (!Encode(publicKey).AsSpan().SequenceEqual(bytes))
         {
             throw new ArgumentException("Not the canonical encoding of an ML-DSA public key.");

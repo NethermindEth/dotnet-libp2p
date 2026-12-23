@@ -5,7 +5,11 @@ using Google.Protobuf;
 using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Core.Exceptions;
 using NUnit.Framework;
+using Org.BouncyCastle.Asn1;
+using Org.BouncyCastle.Asn1.X509;
+using Org.BouncyCastle.Asn1.X9;
 using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Math;
 using Org.BouncyCastle.Pkcs;
 using Org.BouncyCastle.Security;
 using Org.BouncyCastle.X509;
@@ -147,6 +151,23 @@ public class MLDsaIdentityTests
     {
         Assert.Throws<Libp2pException>(
             () => PublicKeyDecoder.Decode(Encode(KeyType.Pkix, Convert.FromHexString(Ed25519Spki))));
+    }
+
+    // BouncyCastle computes y^q mod p while it builds a DSA key and does not limit q, so
+    // building this one takes seconds. The message shows that the key was never built:
+    // y is not in the group, and building it fails on that instead.
+    [Test]
+    public void Test_Decode_RejectsOversizedDsaKeyBeforeBuildingIt()
+    {
+        BigInteger p = BigInteger.One.ShiftLeft(16383).SetBit(0);
+        BigInteger q = BigInteger.One.ShiftLeft(65536).Subtract(BigInteger.One);
+        AlgorithmIdentifier dsa = new(X9ObjectIdentifiers.IdDsa, new DsaParameter(p, q, BigInteger.Two));
+        byte[] spki = new SubjectPublicKeyInfo(dsa, new DerInteger(BigInteger.Three)).GetDerEncoded();
+
+        Libp2pException? exception = Assert.Throws<Libp2pException>(
+            () => PublicKeyDecoder.Decode(Encode(KeyType.Pkix, spki)));
+
+        Assert.That(exception!.InnerException, Has.Message.EqualTo("The PKIX key type only accepts ML-DSA public keys."));
     }
 
     [Test]
