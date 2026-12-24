@@ -43,4 +43,6 @@ public class SessionContext(LocalPeer localPeer, LocalPeer.Session session, Prot
     {
         return session.DisconnectAsync();
     }
+
+    public Task DisconnectAsync(SessionCloseReason reason) => session.DisconnectAsync(reason);
 }

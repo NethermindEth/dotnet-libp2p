@@ -30,7 +30,7 @@ public class LivenessProbeContentionTests
         Assert.ThrowsAsync<ProtocolBusyException>(
             async () => await LivenessProbe.ProbeAsync(session, Timeout, CancellationToken.None));
 
-        session.DidNotReceive().DisconnectAsync();
+        session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     [Test]
@@ -43,7 +43,7 @@ public class LivenessProbeContentionTests
         Assert.ThrowsAsync<ChannelClosedException>(
             async () => await LivenessProbe.ProbeAsync(session, Timeout, CancellationToken.None));
 
-        session.Received(1).DisconnectAsync();
+        session.Received(1).DisconnectAsync(SessionCloseReason.ConnectionLost);
     }
 
     /// <summary>
@@ -67,7 +67,7 @@ public class LivenessProbeContentionTests
 
         Assert.That(waited, Is.LessThan(LivenessProbe.ContentionAllowance * 3),
             $"Waited {waited.TotalSeconds:F1}s; the allowance is {LivenessProbe.ContentionAllowance.TotalSeconds:F1}s.");
-        await session.DidNotReceive().DisconnectAsync();
+        await session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     /// <summary>

@@ -247,7 +247,7 @@ public class LibP2pKademliaMessageSenderTests
         // Act & Assert - the cached entry must not keep answering "alive"
         Assert.That(async () => await _messageSender.Ping(node, CancellationToken.None),
             Throws.InstanceOf<Libp2pException>());
-        await deadSession.Received().DisconnectAsync();
+        await deadSession.Received().DisconnectAsync(SessionCloseReason.ConnectionLost);
         await _messageSender.Ping(node, CancellationToken.None);
 
         await _mockLocalPeer.Received(2).DialAsync(multiaddr, Arg.Any<CancellationToken>());
@@ -271,7 +271,7 @@ public class LibP2pKademliaMessageSenderTests
         });
         Assert.That(async () => await _messageSender.Ping(node, cts.Token), Throws.InstanceOf<OperationCanceledException>());
 
-        await session.DidNotReceive().DisconnectAsync();
+        await session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     /// <summary>
@@ -305,7 +305,7 @@ public class LibP2pKademliaMessageSenderTests
             Assert.That(_mockLocalPeer.ReceivedCalls().Count(c =>
                 c.GetMethodInfo().Name == nameof(ILocalPeer.DialAsync)), Is.EqualTo(1));
         }
-        await session.DidNotReceive().DisconnectAsync();
+        await session.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     [Test]
@@ -396,8 +396,8 @@ public class LibP2pKademliaMessageSenderTests
         await _messageSender.DisposeAsync();
 
         // Assert
-        await mockSession1.Received(1).DisconnectAsync();
-        await mockSession2.Received(1).DisconnectAsync();
+        await mockSession1.Received(1).DisconnectAsync(SessionCloseReason.LocalDisconnect);
+        await mockSession2.Received(1).DisconnectAsync(SessionCloseReason.LocalDisconnect);
     }
 
     [Test]
@@ -420,7 +420,7 @@ public class LibP2pKademliaMessageSenderTests
         _messageSender.Dispose();
 
         // Assert
-        await mockSession.Received(1).DisconnectAsync();
+        await mockSession.Received(1).DisconnectAsync(SessionCloseReason.LocalDisconnect);
     }
 
     [Test]
@@ -515,7 +515,7 @@ public class LibP2pKademliaMessageSenderTests
         Assert.ThrowsAsync<InvalidOperationException>(async () => await oldRequest);
         await _messageSender.Ping(node, CancellationToken.None);
         await _mockLocalPeer.Received(2).DialAsync(Arg.Any<Multiaddress>(), Arg.Any<CancellationToken>());
-        await replacement.DidNotReceive().DisconnectAsync();
+        await replacement.DidNotReceive().DisconnectAsync(Arg.Any<SessionCloseReason>());
     }
 
     [TestCase(false)]

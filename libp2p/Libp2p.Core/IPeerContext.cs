@@ -47,6 +47,9 @@ public interface IConnectionContext : ITransportContext, IChannelFactory, IConte
     CancellationToken Token => CancellationToken.None;
     UpgradeOptions? UpgradeOptions { get; }
     Task DisconnectAsync();
+    /// <summary>Disconnects for the given reason. The default implementation ignores the reason.</summary>
+    /// <remarks>See <see cref="ISession.DisconnectAsync(SessionCloseReason)"/>.</remarks>
+    Task DisconnectAsync(SessionCloseReason reason) => DisconnectAsync();
     INewSessionContext UpgradeToSession();
 }
 

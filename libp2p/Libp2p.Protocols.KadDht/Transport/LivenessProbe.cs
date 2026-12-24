@@ -149,7 +149,7 @@ internal static class LivenessProbe
 
     private static async Task DisconnectQuietly(ISession session)
     {
-        try { await session.DisconnectAsync().ConfigureAwait(false); }
+        try { await session.DisconnectAsync(SessionCloseReason.ConnectionLost).ConfigureAwait(false); }
         catch { /* the session is already considered dead */ }
     }
 }

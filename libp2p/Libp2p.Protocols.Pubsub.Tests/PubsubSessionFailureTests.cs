@@ -105,6 +105,35 @@ public class PubsubSessionFailureTests
         await context.DidNotReceive().DisconnectAsync();
     }
 
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task FailedWriteReportsALostConnection(bool inboundFirst)
+    {
+        await using PubsubRouter router = new(new PeerStore(), new PubsubSettings { AutoConnect = false });
+        router.GetTopic("topic");
+        ILocalPeer localPeer = Substitute.For<ILocalPeer>();
+        localPeer.Identity.Returns(TestPeers.Identity(1));
+        localPeer.ListenAddresses.Returns([TestPeers.Multiaddr(1)]);
+        await router.StartAsync(localPeer);
+
+        FloodsubProtocol protocol = new(router);
+        CancelableReadChannel unwritable = new();
+        TaskCompletionSource<SessionCloseReason> reported = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ISessionContext context = Substitute.For<ISessionContext>();
+        context.State.Returns(new State { RemoteAddress = TestPeers.Multiaddr(2) });
+        context.DialAsync(Arg.Any<ISessionProtocol>(), Arg.Any<CancellationToken>()).Returns(_ => protocol.DialAsync(unwritable, context));
+        context.DisconnectAsync(Arg.Any<SessionCloseReason>()).Returns(call =>
+        {
+            reported.TrySetResult(call.Arg<SessionCloseReason>());
+            return Task.CompletedTask;
+        });
+
+        Task stream = inboundFirst ? protocol.ListenAsync(new CancelableReadChannel(), context) : protocol.DialAsync(unwritable, context);
+
+        Assert.That(await reported.Task.WaitAsync(TestContext.CurrentContext.CancellationToken), Is.EqualTo(SessionCloseReason.ConnectionLost));
+        await stream.WaitAsync(TestContext.CurrentContext.CancellationToken);
+    }
+
     private sealed class CancelableReadChannel : IChannel
     {
         private readonly TaskCompletionSource<ReadResult> _read = new(TaskCreationOptions.RunContinuationsAsynchronously);

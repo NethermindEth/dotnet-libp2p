@@ -31,6 +31,7 @@ public partial class LocalPeer
         public PeerId RemotePeerId => State.RemotePeerId ?? throw new Libp2pException("Session contains uninitialized remote peer id.");
         public bool IsInitialized => Connected.IsCompletedSuccessfully;
         public CancellationToken Closed => ConnectionToken;
+        public SessionCloseReason CloseReason => _closeReason;
 
         private readonly System.Threading.Channels.Channel<UpgradeOptions> SubDialRequests =
             System.Threading.Channels.Channel.CreateUnbounded<UpgradeOptions>();
@@ -127,6 +128,7 @@ public partial class LocalPeer
         private CancellationTokenSource connectionTokenSource = new();
         private readonly Lock _lifecycleLock = new();
         private TaskCompletionSource? _disconnection;
+        private volatile SessionCloseReason _closeReason;
         private bool _connectionCounted;
         private bool _sessionCounted;
         private PeerId? _retainedPeerId;
@@ -158,7 +160,7 @@ public partial class LocalPeer
                 // Claim eviction before releasing the lock: no new application work may race admission.
                 _idleEviction = true;
             }
-            ObserveLateFailure(DisconnectAsync());
+            ObserveLateFailure(DisconnectAsync(SessionCloseReason.IdleEviction));
             return true;
         }
 
@@ -184,7 +186,7 @@ public partial class LocalPeer
                     _deadlineExpired = true;
                 }
                 try { Libp2pMetrics.DeadlinesExpired.Add(1, new KeyValuePair<string, object?>("stage", stage == 1 ? "upgrade" : "initialization")); }
-                finally { ObserveLateFailure(DisconnectAsync()); }
+                finally { ObserveLateFailure(DisconnectAsync(SessionCloseReason.ConnectionLost)); }
             }, null, timeout, Timeout.InfiniteTimeSpan);
         }
 
@@ -325,7 +327,9 @@ public partial class LocalPeer
                 }
         }
 
-        public Task DisconnectAsync()
+        public Task DisconnectAsync() => DisconnectAsync(SessionCloseReason.LocalDisconnect);
+
+        public Task DisconnectAsync(SessionCloseReason reason)
         {
             bool closeSession;
             bool closeConnection;
@@ -333,6 +337,8 @@ public partial class LocalPeer
             lock (_lifecycleLock)
             {
                 if (_disconnection is not null) return _disconnection.Task;
+                // A caller can fail on a session already claimed for eviction before the eviction closes it.
+                _closeReason = peer.IsDisposing ? SessionCloseReason.PeerShutdown : _idleEviction ? SessionCloseReason.IdleEviction : reason;
                 _disconnection = disconnection = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 _pendingDial = null;
                 _deadlineStage = 3;
@@ -345,6 +351,9 @@ public partial class LocalPeer
             Exception? failure = null;
             try
             {
+                // The recovery watch may not have received this session yet, so it cannot rely on the close reason.
+                if (closeSession && _closeReason == SessionCloseReason.LocalDisconnect && State.RemotePeerId is { } remotePeerId)
+                    peer.SessionDisconnectedLocally?.Invoke(remotePeerId);
                 try { connectionTokenSource.Cancel(); }
                 finally
                 {

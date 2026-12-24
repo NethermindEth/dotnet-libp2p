@@ -201,7 +201,7 @@ public sealed class LibP2pKademliaMessageSender<TPublicKey, TNode> : IKademliaMe
             {
                 _logger.LogError(ex, "{Operation} to {Node} failed: {Error}", operation, receiver, ex.Message);
                 if (_activeSessions.TryRemove(new KeyValuePair<TNode, ISession>(receiver, session)))
-                    await SafeDisconnectAsync(session).ConfigureAwait(false);
+                    await SafeDisconnectAsync(session, SessionCloseReason.ConnectionLost).ConfigureAwait(false);
             }
             throw;
         }
@@ -292,9 +292,9 @@ public sealed class LibP2pKademliaMessageSender<TPublicKey, TNode> : IKademliaMe
         GC.SuppressFinalize(this);
     }
 
-    private async Task SafeDisconnectAsync(ISession session)
+    private async Task SafeDisconnectAsync(ISession session, SessionCloseReason reason = SessionCloseReason.LocalDisconnect)
     {
-        try { await session.DisconnectAsync().ConfigureAwait(false); }
+        try { await session.DisconnectAsync(reason).ConfigureAwait(false); }
         catch (Exception ex) { _logger.LogWarning("Error disposing session: {Error}", ex.Message); }
     }
 
