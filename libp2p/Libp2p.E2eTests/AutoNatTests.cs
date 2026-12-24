@@ -4,6 +4,7 @@
 using System.Net;
 using System.Net.Quic;
 using System.Net.Sockets;
+using System.Reflection;
 using Microsoft.Extensions.DependencyInjection;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
@@ -137,6 +138,48 @@ public class AutoNatTests
             Assert.That(second, Is.EqualTo(result));
             Assert.That(client.Sessions, Is.EqualTo(new[] { session }));
             Assert.That(session.Closed.IsCancellationRequested, Is.False);
+        }
+    }
+
+    [Test]
+    public async Task DialBackConnectionClosedWithoutTheNonce_DoesNotCountAgainstTheProbesNextOne()
+    {
+        await using ServiceProvider provider = Services();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        IPeerFactory blankPeers = blankProvider.GetRequiredService<IPeerFactory>();
+        await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
+        Identity serverIdentity = new();
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await using SameIdentityDialBack dialBack = new(blankPeers, serverIdentity);
+        RedirectedDialBack secondTry = new(dialBack, async addr =>
+        {
+            await using (ILocalPeer first = blankPeers.Create(serverIdentity))
+            {
+                ISession unused = await first.DialAsync(client.ListenAddresses.Single(), deadline.Token);
+                // The client admits the connection once it opens a stream; the nonce never follows.
+                _ = unused.DialAsync(new HeldDialBack(Task.Delay(Timeout.Infinite, deadline.Token)), 0ul, deadline.Token);
+                await RestrictedConnectionsAsync(1);
+            }
+            await RestrictedConnectionsAsync(0);
+            return addr;
+        });
+        await using ServiceProvider serverProvider = new ServiceCollection()
+            .AddLibp2p(builder => builder.AddProtocol(new AutoNatV2ServerProtocol(secondTry, new AutoNatV2ServerSettings { AllowPrivateAddresses = true })))
+            .BuildServiceProvider();
+        await using ILocalPeer server = serverProvider.GetRequiredService<IPeerFactory>().Create(serverIdentity);
+        await server.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
+
+        AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
+
+        Assert.That(result?.Reachability, Is.EqualTo(Reachability.Public));
+
+        // A restricted connection holds an inbound initialization slot, which the client frees last when it closes.
+        async Task RestrictedConnectionsAsync(int count)
+        {
+            FieldInfo slots = typeof(LocalPeer).GetField("_inboundInitializations", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            while ((int)slots.GetValue(client)! != count) await Task.Delay(10, deadline.Token);
         }
     }
 
@@ -393,13 +436,13 @@ public class AutoNatTests
 
     // Opens the dial-back stream, which makes the client ask for Identify, and holds the nonce: a client that drops
     // the connection on the refusal does it meanwhile.
-    private sealed class HeldDialBack : ISessionProtocol<ulong, bool>
+    private sealed class HeldDialBack(Task? release = null) : ISessionProtocol<ulong, bool>
     {
         public string Id => AutoNatV2DialBackProtocol.ProtocolId;
 
         public async Task<bool> DialAsync(IChannel channel, ISessionContext context, ulong nonce)
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            await (release ?? Task.Delay(TimeSpan.FromMilliseconds(500)));
             return await new AutoNatV2DialBackProtocol().DialAsync(channel, context, nonce);
         }
 
