@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.ObjectModel;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Net;
 using Google.Protobuf;
@@ -36,6 +37,7 @@ public class AutoNatClientTests
         AutoNatProbeResult? first = await client.ProbeAsync(Server(2, peer, reported));
         Reachability afterFirst = client.Addresses.Single().Reachability;
         await client.ProbeAsync(Server(3, peer, reported));
+        await DeliveredAsync(client);
 
         using (Assert.EnterMultipleScope())
         {
@@ -225,6 +227,40 @@ public class AutoNatClientTests
         Assert.That(result?.Reachability, Is.EqualTo(counts ? Reachability.Public : (Reachability?)null));
     }
 
+    [TestCase("/ip4/8.8.8.8/tcp/4001", "/ip4/1.1.1.1/tcp/5001/ws", false)]
+    [TestCase("/ip4/8.8.8.8/tcp/4001", "/ip4/1.1.1.1/udp/5001/quic-v1", false)]
+    [TestCase("/ip4/8.8.8.8/tcp/4001/ws", "/ip4/1.1.1.1/tcp/5001/ws", true)]
+    [TestCase("/ip4/8.8.8.8/tcp/4001/wss", "/ip4/1.1.1.1/tcp/5001/wss", true)]
+    public async Task DialBackOnAConnectionWithoutALocalAddress_CountsByItsRemoteAddressesTransport(string listen, string remote, bool counts)
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([listen]);
+        FakeServer server = Server(2, peer, DialStatus.Ok);
+        server.DialBack = (nonce, addr) => DeliverAsync(peer, nonce, addr, new State { RemoteAddress = $"{remote}/p2p/{TestPeers.PeerId(9)}" });
+
+        AutoNatProbeResult? result = await client.ProbeAsync(server);
+
+        Assert.That(result?.Reachability, Is.EqualTo(counts ? Reachability.Public : (Reachability?)null));
+    }
+
+    [TestCase("/ip4/8.8.8.8/tcp/4001", "/ip6/2001:4860:4860::1/tcp/4001", "/ip6/2001:4860:4860::2/tcp/5001", false)]
+    [TestCase("/ip6/2001:4860:4860::1/tcp/4001", "/ip4/10.0.0.2/tcp/4001", "/ip4/1.1.1.1/tcp/5001", false)]
+    [TestCase("/ip4/8.8.8.8/tcp/4001", null, "/ip6/2001:4860:4860::2/tcp/5001", false)]
+    // A dual-mode socket reports IPv4 mapped, and WebRTC's local address can be the wildcard it listens on.
+    [TestCase("/ip4/8.8.8.8/tcp/4001", "/ip6/::ffff:10.0.0.2/tcp/4001", "/ip6/::ffff:1.1.1.1/tcp/5001", true)]
+    [TestCase("/ip4/8.8.8.8/udp/4001/webrtc-direct", "/ip6/::/udp/4001", "/ip4/1.1.1.1/udp/5001", true)]
+    [TestCase("/ip6/2001:4860:4860::1/tcp/4001", null, "/ip6/2001:4860:4860::2/tcp/5001", true)]
+    [TestCase("/ip4/8.8.8.8/tcp/4001", null, "/dns/example.com/tcp/5001", true)]
+    public async Task DialBackCountsOnlyOverTheReportedAddressesIpFamily(string listen, string? local, string remote, bool counts)
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([listen]);
+        FakeServer server = Server(2, peer, DialStatus.Ok);
+        server.DialBack = (nonce, addr) => DeliverAsync(peer, nonce, addr, new State { LocalAddress = local is null ? null : Multiaddress.Decode(local), RemoteAddress = $"{remote}/p2p/{TestPeers.PeerId(9)}" });
+
+        AutoNatProbeResult? result = await client.ProbeAsync(server);
+
+        Assert.That(result?.Reachability, Is.EqualTo(counts ? Reachability.Public : (Reachability?)null));
+    }
+
     [Test]
     public async Task CancellationEndsTheProbeAndForgetsItsNonce()
     {
@@ -306,6 +342,16 @@ public class AutoNatClientTests
     }
 
     [Test]
+    public void ListenAddressOnTheMappedIPv4Wildcard_IsProbedOnIPv4InterfaceAddressesOnly()
+    {
+        (_, AutoNatClient client) = Client(["/ip6/::ffff:0.0.0.0/tcp/4001"], settings: new AutoNatV2ClientSettings { AllowPrivateAddresses = true });
+        Multiaddress[] tracked = [.. client.Addresses.Select(a => a.Address)];
+
+        Assert.That(tracked, Has.Member(Listen("/ip4/127.0.0.1/tcp/4001")));
+        Assert.That(tracked.Select(a => a.Has<IP4>()), Is.All.True);
+    }
+
+    [Test]
     public async Task ServerIsAskedFirstAboutAddressesItHasNoResultFor_ThenAddressesTakeTurns()
     {
         (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress, OtherPublicAddress]);
@@ -363,8 +409,9 @@ public class AutoNatClientTests
         await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
         await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
         peer.ListenAddresses.Clear();
+        await DeliveredAsync(client);
 
-        Assert.That(() => readFromAnotherThread, Is.EqualTo(new[] { true, true }).After(5000, 10));
+        Assert.That(readFromAnotherThread, Is.EqualTo(new[] { true, true }));
     }
 
     [Test]
@@ -373,17 +420,19 @@ public class AutoNatClientTests
         (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
         await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
         await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        await DeliveredAsync(client);
         List<AddressReachability> changes = [];
         client.ReachabilityChanged += changes.Add;
 
         peer.ListenAddresses.Remove(Listen(PublicAddress));
         IReadOnlyList<AddressReachability> afterRemoval = client.Addresses;
         peer.ListenAddresses.Add(Listen(PublicAddress));
+        await DeliveredAsync(client);
 
         using (Assert.EnterMultipleScope())
         {
             Assert.That(afterRemoval, Is.Empty);
-            Assert.That(() => changes.Select(c => (c.Address, c.Reachability, c.Results.Count)), Is.EqualTo(new[] { (Listen(PublicAddress), Reachability.Unknown, 0) }).After(5000, 10));
+            Assert.That(changes.Select(c => (c.Address, c.Reachability, c.Results.Count)), Is.EqualTo(new[] { (Listen(PublicAddress), Reachability.Unknown, 0) }));
             Assert.That(client.Addresses.Select(a => (a.Reachability, a.Results.Count)), Is.EqualTo(new[] { (Reachability.Unknown, 0) }));
         }
     }
@@ -394,6 +443,7 @@ public class AutoNatClientTests
         (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
         await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
         await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        await DeliveredAsync(client);
         peer.ListenAddresses.Add(Listen(OtherPublicAddress));
         // Like the peer's Identify notifier: with two handlers, the collection refuses a change during a change.
         peer.ListenAddresses.CollectionChanged += (_, _) => { };
@@ -410,6 +460,84 @@ public class AutoNatClientTests
 
         Assert.That(peer.ListenAddresses, Is.Empty);
         Assert.That(client.Addresses, Is.Empty);
+    }
+
+    [Test]
+    public async Task HandlerCanStopListeningOnAnAddress_WhenAProbeStartedDuringARemovalFindsTheChange()
+    {
+        AutoNatClient? started = null;
+        Task<AutoNatProbeResult?>? probe = null;
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress], subscribedFirst: (_, e) =>
+        {
+            // The application hears of the removal before the client does.
+            if (e.OldItems?.Contains(Listen(PublicAddress)) == true) probe = started!.ProbeAsync(Reply(new Message { DialResponse = new DialResponse { Status = ResponseStatus.EDialRefused } }));
+        });
+        started = client;
+        await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
+        await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        await DeliveredAsync(client);
+        peer.ListenAddresses.Add(Listen(OtherPublicAddress));
+        client.ReachabilityChanged += _ =>
+        {
+            lock (peer.ListenAddresses) peer.ListenAddresses.Remove(Listen(OtherPublicAddress));
+        };
+
+        lock (peer.ListenAddresses) peer.ListenAddresses.Remove(Listen(PublicAddress));
+        await probe!.WaitAsync(TimeSpan.FromSeconds(10));
+        await DeliveredAsync(client);
+
+        Assert.That(peer.ListenAddresses, Is.Empty);
+        Assert.That(client.Addresses, Is.Empty);
+    }
+
+    [Test]
+    public async Task HandlerThatThrows_KeepsNoChangeFromTheOthers()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        TaskCompletionSource raised = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        using ManualResetEventSlim removed = new();
+        List<Reachability> changes = [];
+        client.ReachabilityChanged += _ =>
+        {
+            raised.TrySetResult();
+            removed.Wait(TimeSpan.FromSeconds(10));
+            throw new InvalidOperationException("handler");
+        };
+        client.ReachabilityChanged += change => changes.Add(change.Reachability);
+
+        await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
+        Task<AutoNatProbeResult?> deciding = Task.Run(() => client.ProbeAsync(Server(3, peer, DialStatus.Ok)));
+        await raised.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        // Queued behind the change whose handler is about to throw.
+        peer.ListenAddresses.Clear();
+        removed.Set();
+        AutoNatProbeResult? result = await deciding;
+        await DeliveredAsync(client);
+
+        Assert.That(result?.Reachability, Is.EqualTo(Reachability.Public));
+        Assert.That(changes, Is.EqualTo(new[] { Reachability.Public, Reachability.Unknown }));
+    }
+
+    [Test]
+    public async Task NoHandlerIsCalledOnceTheClientIsDisposed()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        List<Reachability> first = [], second = [];
+        client.ReachabilityChanged += change =>
+        {
+            first.Add(change.Reachability);
+            // Leaves another change waiting.
+            peer.ListenAddresses.Clear();
+            client.Dispose();
+        };
+        client.ReachabilityChanged += change => second.Add(change.Reachability);
+
+        await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
+        await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        await DeliveredAsync(client);
+
+        Assert.That(first, Is.EqualTo(new[] { Reachability.Public }));
+        Assert.That(second, Is.Empty);
     }
 
     [Test]
@@ -514,6 +642,7 @@ public class AutoNatClientTests
 
         await client.ProbeAsync(Server(2, peer, DialStatus.Ok));
         await client.ProbeAsync(Server(3, peer, DialStatus.Ok));
+        await DeliveredAsync(client);
 
         using (Assert.EnterMultipleScope())
         {
@@ -602,17 +731,17 @@ public class AutoNatClientTests
         FakeServer server = Server(2, peer, DialStatus.Ok);
         server.DialBack = (nonce, addr) =>
         {
-            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2)));
-            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2)));
-            admitted.Add(admission.TryAdmit(TestPeers.PeerId(3)));
+            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2), new State()));
+            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2), new State()));
+            admitted.Add(admission.TryAdmit(TestPeers.PeerId(3), new State()));
             admitted[0]!.Dispose();
-            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2)));
+            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2), new State()));
             return DeliverAsync(peer, nonce, addr);
         };
 
-        IDisposable? before = admission.TryAdmit(TestPeers.PeerId(2));
+        IDisposable? before = admission.TryAdmit(TestPeers.PeerId(2), new State());
         await client.ProbeAsync(server);
-        IDisposable? after = admission.TryAdmit(TestPeers.PeerId(2));
+        IDisposable? after = admission.TryAdmit(TestPeers.PeerId(2), new State());
 
         using (Assert.EnterMultipleScope())
         {
@@ -621,6 +750,32 @@ public class AutoNatClientTests
             Assert.That(after, Is.Null);
             Assert.That(admission.Protocols, Is.EqualTo(new[] { AutoNatV2DialBackProtocol.ProtocolId }));
         }
+    }
+
+    [Test]
+    public async Task ConnectionACanceledProbeLeftOpen_DoesNotCountAgainstTheServersNextProbe()
+    {
+        (ILocalPeer peer, AutoNatClient client) = Client([PublicAddress]);
+        IRestrictedConnectionAdmission admission = client;
+        List<IDisposable?> admitted = [];
+        using CancellationTokenSource cancellation = new();
+        FakeServer silent = Server(2, peer, DialStatus.Ok);
+        silent.DialBack = async (_, _) =>
+        {
+            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2), new State()));
+            await cancellation.CancelAsync();
+        };
+        FakeServer next = Server(2, peer, DialStatus.Ok);
+        next.DialBack = (nonce, addr) =>
+        {
+            admitted.Add(admission.TryAdmit(TestPeers.PeerId(2), new State()));
+            return DeliverAsync(peer, nonce, addr);
+        };
+
+        Assert.That(async () => await client.ProbeAsync(silent, cancellation.Token), Throws.InstanceOf<OperationCanceledException>());
+        await client.ProbeAsync(next);
+
+        Assert.That(admitted, Has.Count.EqualTo(2).And.None.Null);
     }
 
     [Test]
@@ -633,15 +788,22 @@ public class AutoNatClientTests
 
     private static Multiaddress Listen(string addr) => $"{addr}/p2p/{Self}";
 
-    private static (ILocalPeer Peer, AutoNatClient Client) Client(string[] listen, TimeProvider? clock = null, AutoNatV2ClientSettings? settings = null)
+    private static (ILocalPeer Peer, AutoNatClient Client) Client(string[] listen, TimeProvider? clock = null, AutoNatV2ClientSettings? settings = null, NotifyCollectionChangedEventHandler? subscribedFirst = null)
     {
         ILocalPeer peer = Substitute.For<ILocalPeer, IPeerServices>();
         ObservableCollection<Multiaddress> addresses = new(listen.Select(Listen));
+        addresses.CollectionChanged += subscribedFirst;
         peer.ListenAddresses.Returns(addresses);
         peer.ListenAddressesSnapshot.Returns(_ => [.. addresses]);
-        AutoNatClient client = new(peer, settings, clock);
+        AutoNatClient client = new(peer, settings, timeProvider: clock);
         ((IPeerServices)peer).GetPeerService<AutoNatClient>().Returns(client);
         return (peer, client);
+    }
+
+    // Waits until every change so far has been raised, also those the handlers cause.
+    private static async Task DeliveredAsync(AutoNatClient client)
+    {
+        while (!client.Delivery.IsCompleted) await client.Delivery.WaitAsync(TimeSpan.FromSeconds(10));
     }
 
     // The same server identity, but a new rate limiter each probe: a shared one can still count the previous request when

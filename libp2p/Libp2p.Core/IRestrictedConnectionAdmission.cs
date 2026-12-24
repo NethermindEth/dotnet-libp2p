@@ -14,7 +14,10 @@ public interface IRestrictedConnectionAdmission
     /// <summary>The inbound protocols an admitted connection serves.</summary>
     IReadOnlyCollection<string> Protocols { get; }
 
-    /// <summary>Lets in one more connection from <paramref name="remotePeerId"/>. Called under the peer's session lock, so it must not call back into the peer.</summary>
+    /// <summary>
+    /// Lets in one more connection from <paramref name="remotePeerId"/>, whose streams will carry <paramref name="connection"/>
+    /// as their <see cref="ISessionContext"/> state. Called under the peer's session lock, so it must not call back into the peer.
+    /// </summary>
     /// <returns>A lease the peer disposes when the connection closes, or null to refuse the connection.</returns>
-    IDisposable? TryAdmit(PeerId remotePeerId);
+    IDisposable? TryAdmit(PeerId remotePeerId, State connection);
 }

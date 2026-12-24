@@ -42,8 +42,8 @@ public class AutoNatDialerTests
             Assert.That(dialer.DialerStack.Protocols![transport], Is.EqualTo(new[] { muxer }));
             // Not even Identify, which would advertise the main peer's protocols.
             Assert.That(dialer.DialerStack.Protocols[muxer], Is.Empty);
-            Assert.That(dialer.CanDial("/ip4/8.8.8.8/tcp/4001"), Is.True);
-            Assert.That(dialer.CanDial("/ip4/8.8.8.8/udp/4001/quic-v1"), Is.False);
+            Assert.That(dialer.CanDial("/ip4/127.0.0.1/tcp/4001"), Is.True);
+            Assert.That(dialer.CanDial("/ip4/127.0.0.1/udp/4001/quic-v1"), Is.False);
         }
     }
 
@@ -53,7 +53,7 @@ public class AutoNatDialerTests
         ProtocolRef quic = new(new QuicTransport());
         AutoNatDialer dialer = new(new ProtocolStackSettings { TopProtocols = [quic], Protocols = new() { [quic] = [] } });
 
-        Assert.That(dialer.CanDial("/ip4/8.8.8.8/udp/4001/quic-v1"), Is.EqualTo(QuicListener.IsSupported));
+        Assert.That(dialer.CanDial("/ip4/127.0.0.1/udp/4001/quic-v1"), Is.EqualTo(QuicListener.IsSupported));
     }
 
     [Test]
@@ -62,13 +62,14 @@ public class AutoNatDialerTests
         ProtocolRef tcp = new(new StalledTransport());
         AutoNatDialer dialer = new(new ProtocolStackSettings { TopProtocols = [tcp], Protocols = new() { [tcp] = [] } });
         IPAddress ipv6 = IPAddress.Parse("2001:4860:4860::8888");
+        bool ipv4Route = Socket.OSSupportsIPv4 && HasRoute(IPAddress.Parse("8.8.8.8"));
 
         using (Assert.EnterMultipleScope())
         {
-            Assert.That(dialer.CanDial("/ip4/8.8.8.8/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv4));
+            Assert.That(dialer.CanDial("/ip4/8.8.8.8/tcp/4001"), Is.EqualTo(ipv4Route));
             Assert.That(dialer.CanDial($"/ip6/{ipv6}/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv6 && HasRoute(ipv6)));
             // An IPv4-mapped address is dialed over IPv4, from a dual-mode socket.
-            Assert.That(dialer.CanDial("/ip6/::ffff:8.8.8.8/tcp/4001"), Is.EqualTo(Socket.OSSupportsIPv4 && Socket.OSSupportsIPv6));
+            Assert.That(dialer.CanDial("/ip6/::ffff:8.8.8.8/tcp/4001"), Is.EqualTo(ipv4Route && Socket.OSSupportsIPv6));
         }
     }
 

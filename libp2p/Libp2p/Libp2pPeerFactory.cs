@@ -49,8 +49,10 @@ public class Libp2pPeer : LocalPeer
             {
                 await session.DialAsync(identify, session.Closed);
             }
-            catch (ProtocolNotSupportedException) when (!isDialer && GetPeerService<IdentifyRefusalGrace>() is { Period: var grace } && grace > TimeSpan.Zero)
+            catch (ProtocolNotSupportedException refusal) when (!isDialer && GetPeerService<IdentifyRefusalGrace>() is { Period: var grace } && grace > TimeSpan.Zero)
             {
+                // It will never connect, so a dial to the same peer mustn't wait for it.
+                ((Session)session).ConnectedTcs.TrySetException(refusal);
                 // The remote may still finish streams it opened, like an AutoNAT v2 dial back from a host without Identify.
                 try { await Task.Delay(grace, _timeProvider, session.Closed); }
                 catch (OperationCanceledException) { }

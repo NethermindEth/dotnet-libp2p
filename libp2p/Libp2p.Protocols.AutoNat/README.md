@@ -31,19 +31,22 @@ dial back one of them and refuses dial data requests over 100 kB. Each server is
 asked first about the addresses it hasn't been asked about, then about those it
 was asked about longest ago, so it takes turns over the ones it can dial. A dial
 back counts only if it carries the probe's nonce on an inbound connection other
-than the request's and, when the connection records its local address, comes over the
-reported address's transport. Responses and dial backs whose length prefix isn't
+than the request's and comes over the reported address's transport and IP
+family. Responses
+and dial backs whose length prefix isn't
 a minimal varint of at most nine bytes are refused. An
 address becomes `Public`
 or `Private` once the latest results of its last five servers lead one way by
 two. When it stops being a listen address, it is dropped and
 `ReachabilityChanged` reports it `Unknown`. Changes are raised one at a time, in
-the order they happened.
+the order they happened, on a thread-pool thread, so one may arrive after
+`ProbeAsync` returns; `Addresses` is already current then. No handler is called
+once the client is disposed.
 
 A server may dial back with the identity it took the request on, as rust-libp2p
 does. The client is also an `IRestrictedConnectionAdmission`: while a probe to a
 server runs, one more inbound connection from that server is let in beside the
-request's session for each of its probes. It serves only
+request's session for each of its probes still waiting for a nonce. It serves only
 `/libp2p/autonat/2/dial-back`, isn't identified, and closes when the server
 closes it or the initialization timeout ends; the request's session stays as it
 is.

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Net;
+using System.Net.Quic;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Multiformats.Address;
@@ -9,12 +10,15 @@ using Multiformats.Address.Protocols;
 using Nethermind.Libp2p;
 using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
+using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols;
 using Nethermind.Libp2p.Protocols.AutoNat;
 using Nethermind.Libp2p.Protocols.AutoNat.Dto;
 using NUnit.Framework;
 
 namespace Libp2p.E2eTests;
+
+#pragma warning disable CA1416 // QUIC availability is checked before running the test.
 
 public class AutoNatTests
 {
@@ -137,6 +141,106 @@ public class AutoNatTests
     }
 
     [Test]
+    public async Task ConcurrentProbesOfOneServer_BothCount_WhenTheDialBacksArriveInAnotherOrder()
+    {
+        await using ServiceProvider provider = Services();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
+        Identity serverIdentity = new();
+        await using SameIdentityDialBack dialBack = new(blankProvider.GetRequiredService<IPeerFactory>(), serverIdentity, keepOpen: true);
+        TaskCompletionSource otherCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        RedirectedDialBack firstHeld = new(dialBack, async addr =>
+        {
+            if (held.TrySetResult()) await otherCompleted.Task;
+            return addr;
+        });
+        await using ServiceProvider serverProvider = new ServiceCollection()
+            .AddLibp2p(builder => builder.AddProtocol(new AutoNatV2ServerProtocol(firstHeld, new AutoNatV2ServerSettings { AllowPrivateAddresses = true })))
+            .BuildServiceProvider();
+        await using ILocalPeer server = serverProvider.GetRequiredService<IPeerFactory>().Create(serverIdentity);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await server.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
+        AutoNatClient autoNat = ((IPeerServices)client).GetPeerService<AutoNatClient>()!;
+
+        Task<AutoNatProbeResult?> first = autoNat.ProbeAsync(session, deadline.Token);
+        await held.Task.WaitAsync(deadline.Token);
+        AutoNatProbeResult? second = await autoNat.ProbeAsync(session, deadline.Token);
+        otherCompleted.SetResult();
+
+        using (Assert.EnterMultipleScope())
+        {
+            Assert.That(second?.Reachability, Is.EqualTo(Reachability.Public));
+            Assert.That((await first)?.Reachability, Is.EqualTo(Reachability.Public));
+        }
+    }
+
+    [TestCase("/ip4/127.0.0.1/tcp/0/ws")]
+    [TestCase("/ip4/127.0.0.1/udp/0/quic-v1")]
+    public async Task DialBackOverAnotherTransportThanTheReportedAddress_DoesNotCount(string otherListener)
+    {
+        if (otherListener.Contains("quic") && !QuicListener.IsSupported) Assert.Ignore("QUIC is unavailable.");
+        await using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton(new AutoNatV2ClientSettings { AllowPrivateAddresses = true })
+            .AddLibp2p<AllTransportsBuilder>(builder => ((ILibp2pPeerFactoryBuilder)builder).WithAutoNat())
+            .BuildServiceProvider();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        await using ILocalPeer client = provider.GetRequiredService<IPeerFactory>().Create();
+        Identity serverIdentity = new();
+        await using SameIdentityDialBack dialBack = new(blankProvider.GetRequiredService<IPeerFactory>(), serverIdentity);
+        // Like rust-libp2p, which can dial another address than the one it reports.
+        RedirectedDialBack redirected = new(dialBack, _ => Task.FromResult(client.ListenAddresses[1]));
+        await using ServiceProvider serverProvider = new ServiceCollection()
+            .AddLibp2p(builder => builder.AddProtocol(new AutoNatV2ServerProtocol(redirected, new AutoNatV2ServerSettings { AllowPrivateAddresses = true })))
+            .BuildServiceProvider();
+        await using ILocalPeer server = serverProvider.GetRequiredService<IPeerFactory>().Create(serverIdentity);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await server.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await client.StartListenAsync([Multiaddress.Decode(otherListener)], deadline.Token);
+        ISession session = await client.DialAsync(server.ListenAddresses.Single(), deadline.Token);
+
+        AutoNatProbeResult? result = await ((IPeerServices)client).GetPeerService<AutoNatClient>()!.ProbeAsync(session, deadline.Token);
+
+        Assert.That(result, Is.Null);
+        Assert.That(dialBack.Last, Is.EqualTo(DialStatus.Ok), "the client confirmed the nonce");
+    }
+
+    [Test]
+    public async Task PeerCanBeDialed_WhileAConnectionWithItsIdentityThatRefusedIdentifyIsOpen()
+    {
+        TimeSpan grace = TimeSpan.FromSeconds(17);
+        // Never advanced, so the refused connection stays open.
+        ManualTimeProvider clock = new();
+        await using ServiceProvider provider = new ServiceCollection()
+            .AddSingleton<TimeProvider>(clock)
+            .AddSingleton(new IdentifyRefusalGrace(grace))
+            .AddLibp2p(builder => builder.WithAutoNat())
+            .BuildServiceProvider();
+        await using ServiceProvider liveProvider = Services();
+        await using ServiceProvider blankProvider = WithoutIdentify();
+        Identity remote = new();
+        await using ILocalPeer peer = provider.GetRequiredService<IPeerFactory>().Create();
+        await using ILocalPeer live = liveProvider.GetRequiredService<IPeerFactory>().Create(remote);
+        await using ILocalPeer blank = blankProvider.GetRequiredService<IPeerFactory>().Create(remote);
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(30));
+        await peer.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        await live.StartListenAsync([Multiaddress.Decode("/ip4/127.0.0.1/tcp/0")], deadline.Token);
+        ISession refused = await blank.DialAsync(peer.ListenAddresses.Single(), deadline.Token);
+        Task ping = refused.DialAsync<PingProtocol>(deadline.Token);
+        while (clock.ActiveTimersFor(grace) == 0) await Task.Delay(10, deadline.Token);
+
+        ISession session = await peer.DialAsync(live.ListenAddresses.Single(), deadline.Token);
+        await session.DialAsync<PingProtocol>(deadline.Token);
+
+        Assert.That(refused.Closed.IsCancellationRequested, Is.False);
+        await refused.DisconnectAsync();
+        await ping.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+    }
+
+    [Test]
     public async Task RedialFailsWithTheTransportsError_WhileTheServerKeepsADialBackConnectionOpen()
     {
         await using ServiceProvider provider = new ServiceCollection()
@@ -200,7 +304,13 @@ public class AutoNatTests
     // Peers like go-libp2p's dial-back host, which serves no Identify.
     private static ServiceProvider WithoutIdentify() => new ServiceCollection().AddLibp2p<NoIdentifyBuilder>().BuildServiceProvider();
 
-    private sealed class NoIdentifyBuilder(IServiceProvider provider) : Libp2pPeerFactoryBuilder(provider)
+    private class AllTransportsBuilder(IServiceProvider provider) : Libp2pPeerFactoryBuilder(provider)
+    {
+        protected override ProtocolRef[] StreamTransports() => [.. base.StreamTransports(), Get<WebSocketProtocol>()];
+        protected override ProtocolRef[] DatagramTransports() => [Get<QuicProtocol>()];
+    }
+
+    private sealed class NoIdentifyBuilder(IServiceProvider provider) : AllTransportsBuilder(provider)
     {
         protected override ProtocolRef? Identify() => null;
         protected override ProtocolRef? IdentifyPush() => null;
@@ -239,10 +349,21 @@ public class AutoNatTests
         }
     }
 
+    /// <summary>Dials the address <paramref name="redirect"/> returns, once it does, in place of the one the server reports.</summary>
+    private sealed class RedirectedDialBack(IAutoNatDialBack inner, Func<Multiaddress, Task<Multiaddress>> redirect) : IAutoNatDialBack
+    {
+        public bool CanDial(Multiaddress addr) => inner.CanDial(addr);
+
+        public async Task<DialStatus> DialBackAsync(PeerId peer, Multiaddress addr, ulong nonce, CancellationToken token)
+            => await inner.DialBackAsync(peer, await redirect(addr).WaitAsync(token), nonce, token);
+    }
+
     /// <summary>Dials back from a peer with the server's identity, without Identify.</summary>
     private sealed class SameIdentityDialBack(IPeerFactory peers, Identity identity, bool keepOpen = false) : IAutoNatDialBack, IAsyncDisposable
     {
         private readonly List<ILocalPeer> _kept = [];
+
+        public DialStatus? Last { get; private set; }
 
         public bool CanDial(Multiaddress addr) => true;
 
@@ -254,13 +375,14 @@ public class AutoNatTests
             await using ILocalPeer? owned = keepOpen ? null : twin;
             try
             {
-                ISession session = await twin.DialAsync(addr.Clone().Add<P2P>(peer.ToString()), token);
-                return await session.DialAsync(new AutoNatV2DialBackProtocol(), nonce, token) ? DialStatus.Ok : DialStatus.EDialBackError;
+                ISession session = await twin.DialAsync(addr.GetPeerId() is null ? addr.Clone().Add<P2P>(peer.ToString()) : addr, token);
+                Last = await session.DialAsync(new AutoNatV2DialBackProtocol(), nonce, token) ? DialStatus.Ok : DialStatus.EDialBackError;
             }
             catch (Exception) when (!token.IsCancellationRequested)
             {
-                return DialStatus.EDialError;
+                Last = DialStatus.EDialError;
             }
+            return Last.Value;
         }
 
         public async ValueTask DisposeAsync()

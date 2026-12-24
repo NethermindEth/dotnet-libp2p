@@ -7,6 +7,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using Google.Protobuf;
+using Microsoft.Extensions.Logging;
 using Multiformats.Address;
 using Multiformats.Address.Protocols;
 using Nethermind.Libp2p.Core;
@@ -37,17 +38,19 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
     private readonly Lock _lock = new();
     private readonly List<Candidate> _addresses = [];
     private readonly Dictionary<ulong, PendingProbe> _pending = [];
-    // Reachability changes in the order they were applied, delivered by one caller at a time.
-    private readonly Queue<AddressReachability> _changes = [];
-    private bool _delivering;
+    // Restricted connections that haven't brought a nonce yet, with the server that opened them.
+    private readonly Dictionary<State, PeerId> _unbound = [];
+    private readonly ILogger? _logger;
+    private volatile bool _disposed;
     private long _snapshotVersion;
     private long _appliedSnapshotVersion;
     private long _requests;
 
-    public AutoNatClient(ILocalPeer peer, AutoNatV2ClientSettings? settings = null, TimeProvider? timeProvider = null)
+    public AutoNatClient(ILocalPeer peer, AutoNatV2ClientSettings? settings = null, ILoggerFactory? loggerFactory = null, TimeProvider? timeProvider = null)
     {
         _peer = peer ?? throw new ArgumentNullException(nameof(peer));
         _settings = settings ?? new AutoNatV2ClientSettings();
+        _logger = loggerFactory?.CreateLogger<AutoNatClient>();
         _timeProvider = timeProvider ?? TimeProvider.System;
         _protocol = new AutoNatV2ClientProtocol(OnRequestSent);
         _peer.ListenAddresses.CollectionChanged += OnListenAddressesChanged;
@@ -56,11 +59,14 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
 
     /// <summary>
     /// Raised when an address's decided reachability changes, and with <see cref="Reachability.Unknown"/> when a decided
-    /// address stops being a listen address. Raised outside the client's lock, one change at a time and in the order the
-    /// changes happened, also for changes a handler causes; when listen addresses change, it is raised outside the peer's
-    /// update, on the thread pool unless a handler is running, so a handler may stop listeners too.
+    /// address stops being a listen address. Raised on a thread-pool thread, one change at a time and in the order the
+    /// changes happened, so it may arrive after <see cref="ProbeAsync"/> returns, when <see cref="Addresses"/> is already
+    /// current. A handler that throws is logged and doesn't stop the others; none is called once the client is disposed.
     /// </summary>
     public event Action<AddressReachability>? ReachabilityChanged;
+
+    // The delivery of the last change; each starts when the one before it ends.
+    internal Task Delivery { get; private set; } = Task.CompletedTask;
 
     /// <summary>A snapshot of every tracked listen address.</summary>
     public IReadOnlyList<AddressReachability> Addresses
@@ -87,7 +93,6 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
         token.ThrowIfCancellationRequested();
         // The interfaces behind a wildcard bind can change without any listen address changing.
         Track();
-        DeliverChanges();
         PeerId serverId = server.RemotePeerId;
         Candidate[] candidates;
         long turn;
@@ -103,7 +108,7 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
 
         ulong nonce = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(sizeof(ulong)));
         PendingProbe pending = new(serverId);
-        TaskCompletionSource<Multiaddress?> dialBack = pending.DialBack;
+        TaskCompletionSource<State> dialBack = pending.DialBack;
         lock (_lock) _pending.Add(nonce, pending);
         try
         {
@@ -146,22 +151,32 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
         }
         finally
         {
-            lock (_lock) _pending.Remove(nonce);
+            lock (_lock)
+            {
+                _pending.Remove(nonce);
+                // Nothing tells which connection was for this probe, and one left open mustn't count against the next.
+                if (!dialBack.Task.IsCompleted)
+                {
+                    foreach (State connection in _unbound.Where(c => c.Value == serverId).Select(c => c.Key).ToArray()) _unbound.Remove(connection);
+                }
+            }
         }
     }
 
     /// <summary>
-    /// Confirms a dial back carrying the nonce of a running probe, received on <paramref name="localAddress"/> over the
-    /// connection whose state is <paramref name="connection"/>.
+    /// Confirms a dial back carrying the nonce of a running probe, received over the connection whose state is
+    /// <paramref name="connection"/>.
     /// </summary>
-    internal bool TryCompleteDialBack(ulong nonce, Multiaddress? localAddress, State? connection = null)
+    internal bool TryCompleteDialBack(ulong nonce, State connection)
     {
         lock (_lock)
         {
             // The nonce proves a dial back only on another connection than the one the request went out on.
-            return _pending.TryGetValue(nonce, out PendingProbe? pending) &&
-                (connection is null || !ReferenceEquals(connection, pending.RequestConnection)) &&
-                pending.DialBack.TrySetResult(localAddress);
+            bool completed = _pending.TryGetValue(nonce, out PendingProbe? pending) &&
+                !ReferenceEquals(connection, pending.RequestConnection) &&
+                pending.DialBack.TrySetResult(connection);
+            if (completed) _unbound.Remove(connection);
+            return completed;
         }
     }
 
@@ -177,19 +192,24 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
     IReadOnlyCollection<string> IRestrictedConnectionAdmission.Protocols { get; } = [AutoNatV2DialBackProtocol.ProtocolId];
 
     // A server may dial back with the identity it took the request on, which the peer would refuse as a duplicate of
-    // the request's session: one such connection is let in for each of the server's running probes.
-    IDisposable? IRestrictedConnectionAdmission.TryAdmit(PeerId remotePeerId)
+    // the request's session: one such connection is let in for each of the server's probes still waiting for its nonce.
+    IDisposable? IRestrictedConnectionAdmission.TryAdmit(PeerId remotePeerId, State connection)
     {
         lock (_lock)
         {
-            // Counted on the probe, so a connection the server keeps open doesn't count against its next one.
-            if (_pending.Values.FirstOrDefault(p => p.Server == remotePeerId && !p.HasConnection) is not { } probe) return null;
-            probe.HasConnection = true;
-            return new DialBackConnection(this, probe);
+            // Until its nonce arrives, a connection could be for any of the server's waiting probes.
+            int waiting = _pending.Values.Count(p => p.Server == remotePeerId && !p.DialBack.Task.IsCompleted);
+            if (_unbound.Values.Count(server => server == remotePeerId) >= waiting) return null;
+            _unbound.Add(connection, remotePeerId);
+            return new DialBackConnection(this, connection);
         }
     }
 
-    public void Dispose() => _peer.ListenAddresses.CollectionChanged -= OnListenAddressesChanged;
+    public void Dispose()
+    {
+        _disposed = true;
+        _peer.ListenAddresses.CollectionChanged -= OnListenAddressesChanged;
+    }
 
     private AutoNatProbeResult Record(Candidate candidate, AutoNatProbeResult result)
     {
@@ -199,31 +219,26 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
             if (!_addresses.Contains(candidate)) return result;
             AddressReachability previous = candidate.State;
             candidate.State = previous.Add(result);
-            if (candidate.State.Reachability != previous.Reachability) _changes.Enqueue(candidate.State);
+            if (candidate.State.Reachability != previous.Reachability) Raise(candidate.State);
         }
-        DeliverChanges();
         return result;
     }
 
-    // Changes are queued in the order they're applied, under the lock, and raised outside it by one caller at a time:
-    // a change a handler causes, or that another thread applies meanwhile, waits for the change being raised.
-    private void DeliverChanges()
+    // Called under the lock. Never raised on the caller's stack, which may be inside a change of the listen addresses.
+    private void Raise(AddressReachability change) => Delivery = Delivery.ContinueWith(_ => Deliver(change), TaskScheduler.Default);
+
+    private void Deliver(AddressReachability change)
     {
-        while (true)
+        foreach (Action<AddressReachability> handler in Delegate.EnumerateInvocationList(ReachabilityChanged))
         {
-            AddressReachability change;
-            lock (_lock)
-            {
-                if (_delivering || !_changes.TryDequeue(out change!)) return;
-                _delivering = true;
-            }
+            if (_disposed) return;
             try
             {
-                ReachabilityChanged?.Invoke(change);
+                handler(change);
             }
-            finally
+            catch (Exception e)
             {
-                lock (_lock) _delivering = false;
+                _logger?.LogError(e, "A ReachabilityChanged handler failed for {Address}", change.Address);
             }
         }
     }
@@ -236,15 +251,7 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
         }
     }
 
-    // A handler that changes listen addresses would reenter the collection's change, so the changes are raised outside
-    // it: by the delivery under way, if any, otherwise on the thread pool.
-    private void OnListenAddressesChanged(object? sender, NotifyCollectionChangedEventArgs e)
-    {
-        Track();
-        bool post;
-        lock (_lock) post = !_delivering && _changes.Count > 0;
-        if (post) _ = Task.Run(DeliverChanges);
-    }
+    private void OnListenAddressesChanged(object? sender, NotifyCollectionChangedEventArgs e) => Track();
 
     // New candidates start Unknown; addresses no longer listened on are dropped with their results.
     private void Track()
@@ -260,7 +267,7 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
             foreach (Candidate removed in _addresses.Where(a => !current.Contains(a.Address)).ToArray())
             {
                 _addresses.Remove(removed);
-                if (removed.State.Reachability != Reachability.Unknown) _changes.Enqueue(removed.State with { Reachability = Reachability.Unknown, Results = [] });
+                if (removed.State.Reachability != Reachability.Unknown) Raise(removed.State with { Reachability = Reachability.Unknown, Results = [] });
             }
 
             foreach (Multiaddress added in current.Where(a => !_addresses.Exists(s => s.Address.Equals(a))))
@@ -276,15 +283,15 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
         IPAddress[]? interfaces = null;
         foreach (Multiaddress addr in addresses)
         {
-            if (addr.GetDirectIPAddress() is not { } ip || !(ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any)))
+            if (addr.GetDirectIPAddress() is not { } ip || !ip.IsUnspecified())
             {
                 yield return addr;
                 continue;
             }
 
             interfaces ??= InterfaceAddresses();
-            // The transports here bind :: dual-mode, so it serves the IPv4 interfaces too.
-            foreach (IPAddress local in interfaces.Where(a => a.AddressFamily == ip.AddressFamily || ip.Equals(IPAddress.IPv6Any)))
+            // The transports here bind :: dual-mode, so it serves the IPv4 interfaces too; ::ffff:0.0.0.0 serves only those.
+            foreach (IPAddress local in interfaces.Where(a => a.AddressFamily == AddressFamily.InterNetwork || ip.Equals(IPAddress.IPv6Any)))
             {
                 Multiaddress expanded = addr.Clone();
                 expanded.Protocols[0] = local.AddressFamily == AddressFamily.InterNetworkV6 ? new IP6(local) : new IP4(local);
@@ -309,10 +316,16 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
     // The same addresses a server would dial: a direct IP that is a public candidate, unless private ones are allowed.
     private bool IsCandidate(Multiaddress addr) => addr.GetDirectIPAddress() is { } ip && (_settings.AllowPrivateAddresses || ip.IsPublicAddressCandidate());
 
-    // The spec lets the client check that the dial back used the reported address's transport. The protocols after the
-    // IP are compared, so address and port translation still pass; a connection that doesn't record its local address
-    // passes too.
-    private static bool SameTransport(Multiaddress? local, Multiaddress dialed) => local is null || Transport(local).SequenceEqual(Transport(dialed));
+    // The spec lets the client check that the dial back used the reported address's transport. The IP family and the
+    // protocols after the IP are compared, so address and port translation still pass; a connection that records no
+    // address doesn't. Not every transport records the local address; the remote one names the same transport.
+    private static bool SameTransport(State connection, Multiaddress dialed) =>
+        (connection.LocalAddress ?? connection.RemoteAddress) is { } received && Transport(received).SequenceEqual(Transport(dialed)) &&
+        // The remote IP, as WebRTC's local one can be the wildcard it listens on.
+        ((connection.RemoteAddress ?? received).GetDirectIPAddress() is not { } ip || IsIPv4(ip) == IsIPv4(dialed.GetDirectIPAddress()!));
+
+    // Dual-mode sockets report IPv4 addresses mapped.
+    private static bool IsIPv4(IPAddress ip) => ip.AddressFamily == AddressFamily.InterNetwork || ip.IsIPv4MappedToIPv6;
 
     // Without /p2p and /certhash, like go-libp2p, and /webrtc-direct, as the WebRTC transport records only the UDP endpoint.
     private static IEnumerable<string> Transport(Multiaddress addr) =>
@@ -321,20 +334,16 @@ public sealed class AutoNatClient : IRestrictedConnectionAdmission, IDisposable
     private sealed class PendingProbe(PeerId server)
     {
         public PeerId Server => server;
-        public TaskCompletionSource<Multiaddress?> DialBack { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<State> DialBack { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         // The state of the connection the request went out on, if the session has one.
         public State? RequestConnection { get; set; }
-        // Whether a restricted dial-back connection is open for this probe.
-        public bool HasConnection { get; set; }
     }
 
-    private sealed class DialBackConnection(AutoNatClient client, PendingProbe probe) : IDisposable
+    private sealed class DialBackConnection(AutoNatClient client, State connection) : IDisposable
     {
-        private int _released;
-
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _released, 1) == 0) lock (client._lock) probe.HasConnection = false;
+            lock (client._lock) client._unbound.Remove(connection);
         }
     }
 

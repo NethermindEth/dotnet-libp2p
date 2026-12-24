@@ -353,7 +353,7 @@ public partial class LocalPeer(Identity identity, IPeerStore? peerStore, IProtoc
                         existing.Replacement is { } candidate && CanAwaitSession(candidate))
                     {
                         // Beside an established session, a restricted connection can still be let in; it never replaces it.
-                        restrictedLease = isListener && existing.Connected.IsCompletedSuccessfully ? admission?.TryAdmit(remotePeerId) : null;
+                        restrictedLease = isListener && existing.Connected.IsCompletedSuccessfully ? admission?.TryAdmit(remotePeerId, session.State) : null;
                         if (restrictedLease is null)
                         {
                             session.DuplicateSessionFailure = new SessionExistsException(remotePeerId);
