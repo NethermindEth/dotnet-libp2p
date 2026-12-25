@@ -75,6 +75,67 @@ public class BuilderServiceProviderTests
         Assert.That(resource.Disposals, Is.EqualTo(1));
     }
 
+    [TestCase(ServiceLifetime.Scoped)]
+    [TestCase(ServiceLifetime.Transient)]
+    public async Task ScopeDoesNotDisposeAliasOfBuilderSingleton(ServiceLifetime lifetime)
+    {
+        var services = new ServiceCollection().AddSingleton<Resource>();
+        services.Add(ServiceDescriptor.Describe(typeof(IDisposable), sp => sp.GetRequiredService<Resource>(), lifetime));
+        await using var provider = new BuilderServiceProvider(services, null);
+        var resource = provider.GetRequiredService<Resource>();
+
+        using (var scope = provider.CreateScope())
+        {
+            Assert.That(scope.ServiceProvider.GetRequiredService<IDisposable>(), Is.SameAs(resource));
+        }
+
+        using var assertions = Assert.EnterMultipleScope();
+        Assert.That(resource.Disposals, Is.Zero);
+        await provider.DisposeAsync();
+        Assert.That(resource.Disposals, Is.EqualTo(1));
+    }
+
+    [TestCase(ServiceLifetime.Scoped)]
+    [TestCase(ServiceLifetime.Transient)]
+    public async Task ScopeDoesNotDisposeAliasOfHostSingleton(ServiceLifetime lifetime)
+    {
+        await using var host = new ServiceCollection().AddSingleton<Resource>().BuildServiceProvider();
+        var services = new ServiceCollection().AddSingleton<IDisposable>(sp => sp.GetRequiredService<Resource>());
+        services.Add(ServiceDescriptor.Describe(typeof(object), sp => sp.GetRequiredService<IDisposable>(), lifetime));
+        await using var provider = new BuilderServiceProvider(services, host);
+        var resource = host.GetRequiredService<Resource>();
+
+        using (var scope = provider.CreateScope())
+        {
+            Assert.That(scope.ServiceProvider.GetRequiredService<object>(), Is.SameAs(resource));
+        }
+
+        using var assertions = Assert.EnterMultipleScope();
+        Assert.That(resource.Disposals, Is.Zero);
+        await provider.DisposeAsync();
+        Assert.That(resource.Disposals, Is.Zero);
+        await host.DisposeAsync();
+        Assert.That(resource.Disposals, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void ScopeDisposesItsOwnResourceOnceAcrossAliases()
+    {
+        var services = new ServiceCollection()
+            .AddScoped<Resource>()
+            .AddTransient<IDisposable>(sp => sp.GetRequiredService<Resource>());
+        using var provider = new BuilderServiceProvider(services, null);
+
+        Resource resource;
+        using (var scope = provider.CreateScope())
+        {
+            resource = scope.ServiceProvider.GetRequiredService<Resource>();
+            Assert.That(scope.ServiceProvider.GetRequiredService<IDisposable>(), Is.SameAs(resource));
+        }
+
+        Assert.That(resource.Disposals, Is.EqualTo(1));
+    }
+
     [Test]
     public async Task DisposalDrainsActiveFactoryAndConcurrentDisposalHasOneOwner()
     {

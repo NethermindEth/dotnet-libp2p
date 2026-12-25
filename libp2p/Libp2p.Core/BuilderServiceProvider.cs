@@ -18,7 +18,7 @@ internal sealed class BuilderServiceProvider : IServiceProvider, IServiceProvide
     private readonly IServiceScope? _fallbackScope;
     private readonly Dictionary<(ServiceDescriptor, Type), Lazy<object?>> _instances = [];
     private readonly List<object> _owned = [];
-    private readonly HashSet<object> _borrowed = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<object> _tracked = new(ReferenceEqualityComparer.Instance);
     [ThreadStatic]
     private static HashSet<(BuilderServiceProvider, ServiceDescriptor, Type)>? _activating;
     private int _activeResolutions;
@@ -61,7 +61,7 @@ internal sealed class BuilderServiceProvider : IServiceProvider, IServiceProvide
                     {
                         values.Add(value);
                         if (value is not null)
-                            lock (_root._instances) _borrowed.Add(value);
+                            lock (_root._instances) _tracked.Add(value);
                     }
                 foreach (var descriptor in _descriptors.Where(d => Matches(d, elementType)))
                     values.Add(Resolve(descriptor, elementType));
@@ -78,7 +78,7 @@ internal sealed class BuilderServiceProvider : IServiceProvider, IServiceProvide
     {
         var value = _fallback?.GetService(type);
         if (value is not null)
-            lock (_root._instances) _borrowed.Add(value);
+            lock (_root._instances) _tracked.Add(value);
         return value;
     }
 
@@ -89,7 +89,7 @@ internal sealed class BuilderServiceProvider : IServiceProvider, IServiceProvide
     {
         if (descriptor.ImplementationInstance is { } instance)
         {
-            lock (_root._instances) _borrowed.Add(instance);
+            lock (_root._instances) _tracked.Add(instance);
             return instance;
         }
         var owner = descriptor.Lifetime == ServiceLifetime.Singleton ? _root : this;
@@ -129,9 +129,10 @@ internal sealed class BuilderServiceProvider : IServiceProvider, IServiceProvide
                 if (implementation.IsGenericTypeDefinition) implementation = implementation.MakeGenericType(type.GenericTypeArguments);
                 value = Activate(implementation);
             }
+            // A factory can return a singleton that the root owns or borrows.
             if (value is IDisposable or IAsyncDisposable)
                 lock (_root._instances)
-                    if (!_borrowed.Contains(value) && !_owned.Contains(value, ReferenceEqualityComparer.Instance))
+                    if ((_root == this || !_root._tracked.Contains(value)) && _tracked.Add(value))
                         _owned.Add(value);
             return value;
         }
