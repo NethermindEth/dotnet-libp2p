@@ -430,7 +430,8 @@ public class KadDhtProtocol : ISessionProtocol, IDisposable
         {
             await Task.WhenAll(
                 _kademlia!.Run(cancellationToken),
-                RunRepublishLoopAsync(cancellationToken),
+                RunRepublishLoopAsync(_options.ValueRepublishInterval, RepublishValuesAsync, cancellationToken),
+                RunRepublishLoopAsync(_options.ProviderRepublishInterval, RepublishProvidersAsync, cancellationToken),
                 RunMaintenanceLoopAsync(cancellationToken));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -439,20 +440,15 @@ public class KadDhtProtocol : ISessionProtocol, IDisposable
         }
     }
 
-    private async Task RunRepublishLoopAsync(CancellationToken cancellationToken)
+    private async Task RunRepublishLoopAsync(TimeSpan interval, Func<CancellationToken, Task> republish, CancellationToken cancellationToken)
     {
-        var valueInterval = _options.ValueRepublishInterval;
-        var providerInterval = _options.ProviderRepublishInterval;
-        var minInterval = valueInterval < providerInterval ? valueInterval : providerInterval;
-
         while (!cancellationToken.IsCancellationRequested)
         {
-            await Task.Delay(minInterval, cancellationToken);
+            await Task.Delay(interval, cancellationToken);
 
             try
             {
-                await RepublishValuesAsync(cancellationToken);
-                await RepublishProvidersAsync(cancellationToken);
+                await republish(cancellationToken);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception ex)

@@ -109,6 +109,36 @@ public class KadDhtProtocolTests
         Assert.That(protocol.Id, Is.EqualTo("/test/kad/1.0.0"));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task RunAsync_RepublishesValuesAndProvidersAtTheirOwnIntervals(bool valuesMoreOften)
+    {
+        TimeSpan shortInterval = TimeSpan.FromMilliseconds(20);
+        TimeSpan longInterval = TimeSpan.FromHours(1);
+        _options.ValueRepublishInterval = valuesMoreOften ? shortInterval : longInterval;
+        _options.ProviderRepublishInterval = valuesMoreOften ? longInterval : shortInterval;
+        _protocol.AddNode(CreateNode(1));
+
+        byte[] key = [1, 2, 3];
+        Assert.That(await _protocol.PutValueAsync(key, [4, 5, 6]), Is.True);
+        Assert.That(await _protocol.ProvideAsync(key), Is.True);
+
+        int CountCalls(string method) => _dhtMessageSender.ReceivedCalls().Count(call => call.GetMethodInfo().Name == method);
+        const string putValue = nameof(IDhtMessageSender.PutValueAsync);
+        const string addProvider = nameof(IDhtMessageSender.AddProviderAsync);
+        Assert.That(CountCalls(putValue), Is.EqualTo(1));
+        Assert.That(CountCalls(addProvider), Is.EqualTo(1));
+
+        using CancellationTokenSource stop = new();
+        Task run = _protocol.RunAsync(stop.Token);
+        // Wait for two short cycles so an early publication in the first cycle cannot be missed.
+        Assert.That(() => CountCalls(valuesMoreOften ? putValue : addProvider), Is.GreaterThanOrEqualTo(3).After(5000, 10));
+        await stop.CancelAsync();
+        await run.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.That(CountCalls(valuesMoreOften ? addProvider : putValue), Is.EqualTo(1));
+    }
+
     [Test]
     public async Task Dispose_StopsTheRunLoopBeforeReleasingResources()
     {
