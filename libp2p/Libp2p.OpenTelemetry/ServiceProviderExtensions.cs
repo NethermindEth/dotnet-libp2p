@@ -46,17 +46,16 @@ public static class ServiceProviderExtensions
                      .AddSingleton(tracerProvider);
     }
 
-    private static MeterProvider? meterProvider;
-
+    /// <summary>
+    /// Registers an OTLP meter provider that starts when first resolved from the service provider.
+    /// </summary>
     public static IServiceCollection AddMetrics(this IServiceCollection services, string? appName = null)
     {
-        meterProvider ??= Sdk.CreateMeterProviderBuilder()
+        return services.AddSingleton<MeterProvider>(_ => Sdk.CreateMeterProviderBuilder()
             .SetResourceBuilder(ResourceBuilder.CreateDefault().AddService(
                 serviceName: appName ?? "app"))
             .AddMeter(Libp2pMetrics.MeterName)
             .AddOtlpExporter()
-            .Build();
-
-        return services.AddSingleton(meterProvider);
+            .Build());
     }
 }
