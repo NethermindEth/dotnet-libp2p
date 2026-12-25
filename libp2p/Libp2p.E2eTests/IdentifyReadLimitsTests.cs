@@ -3,9 +3,11 @@
 
 using Google.Protobuf;
 using Nethermind.Libp2p.Core;
+using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols;
+using Nethermind.Libp2p.Protocols.Identify;
 using Nethermind.Libp2p.Protocols.Identify.Dto;
 using NSubstitute;
 using NUnit.Framework;
@@ -29,7 +31,11 @@ public class IdentifyReadLimitsTests
         Assert.That(message.CalculateSize(), Is.EqualTo(size));
         Channel channel = new();
         Task read = ReadAsync(channel, Context(sender), push);
-        Task write = channel.Reverse.WriteSizeAndProtobufAsync(message).AsTask();
+        Task write = Task.Run(async () =>
+        {
+            await channel.Reverse.WriteSizeAndProtobufAsync(message);
+            await channel.Reverse.WriteEofAsync();
+        });
 
         try
         {
@@ -110,6 +116,103 @@ public class IdentifyReadLimitsTests
         clock.Timer.Received(1).Dispose();
     }
 
+    // The reader takes every message up to the end of the stream, so a remote has to close
+    // its side, as the Identify specification says it does. The next three tests pin that
+    // down with an Ed25519 identity whose one message is complete and carries a signed record.
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CompleteSignedMessageIsAcceptedWhenTheRemoteClosesItsSide(bool push)
+    {
+        Identity sender = TestPeers.Identity(91);
+        Channel channel = new();
+        Task read = ReadAsync(channel, Context(sender), push);
+        Task write = Task.Run(async () =>
+        {
+            await channel.Reverse.WriteSizeAndProtobufAsync(SignedMessage(sender));
+            await channel.Reverse.WriteEofAsync();
+        });
+
+        try
+        {
+            await read.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            await channel.CloseAsync();
+            await write;
+        }
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task CompleteSignedMessageTimesOutWhenTheRemoteKeepsTheStreamOpen(bool push)
+    {
+        Identity sender = TestPeers.Identity(91);
+        ManualTimeProvider clock = new();
+        ObservedChannel channel = new();
+        Task read = ReadAsync(channel, Context(sender), push, clock);
+        try
+        {
+            // the remote writes one whole message, then neither closes nor writes again
+            Identify message = SignedMessage(sender);
+            await channel.Reverse.WriteSizeAndProtobufAsync(message).AsTask().WaitAsync(TimeSpan.FromSeconds(10));
+
+            // one read for each byte of the length, one for the body, and then the read
+            // for a further message, which is the one left waiting
+            int readsUntilWaiting = CodedOutputStream.ComputeLengthSize(message.CalculateSize()) + 2;
+            Assert.That(SpinWait.SpinUntil(() => channel.ReadsStarted == readsUntilWaiting, TimeSpan.FromSeconds(10)), Is.True);
+            Assert.That(read.IsCompleted, Is.False);
+            Assert.That(clock.DueTime, Is.EqualTo(TimeSpan.FromSeconds(5)));
+            clock.Expire();
+            Assert.ThrowsAsync<ChannelClosedException>(async () => await read.WaitAsync(TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            await channel.CloseAsync();
+            await read.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+    }
+
+    [Test]
+    public async Task ProtocolsInAMessageAfterTheSignedRecordAreNotLost()
+    {
+        Identity sender = TestPeers.Identity(91);
+        Identify first = SignedMessage(sender);
+        first.Protocols.Add("/one/1");
+        Identify second = new() { Protocols = { "/two/2" } };
+        Channel channel = new();
+        Task<IdentifyResult> read = new IdentifyProtocol(new ProtocolStackSettings()).DialAsync(channel, Context(sender));
+        Task write = Task.Run(async () =>
+        {
+            await channel.Reverse.WriteSizeAndProtobufAsync(first);
+            await channel.Reverse.WriteSizeAndProtobufAsync(second);
+            await channel.Reverse.WriteEofAsync();
+        });
+
+        try
+        {
+            IdentifyResult result = await read.WaitAsync(TimeSpan.FromSeconds(10));
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Protocols, Is.EqualTo(new[] { "/one/1", "/two/2" }));
+                Assert.That(result.SignedPeerRecord, Is.EqualTo(first.SignedPeerRecord));
+            }
+        }
+        finally
+        {
+            await channel.CloseAsync();
+            await write;
+        }
+    }
+
+    private static Identify SignedMessage(Identity sender) => new()
+    {
+        PublicKey = sender.PublicKey.ToByteString(),
+        SignedPeerRecord = SigningHelper.CreateSignedEnvelope(sender, [], 1)
+    };
+
     private static Task ReadAsync(IChannel channel, ISessionContext context, bool push, TimeProvider? clock = null) => push
         ? new IdentifyPushProtocol(new ProtocolStackSettings(), timeProvider: clock).ListenAsync(channel, context)
         : new IdentifyProtocol(new ProtocolStackSettings(), timeProvider: clock).DialAsync(channel, context);
@@ -143,10 +246,13 @@ public class IdentifyReadLimitsTests
     {
         private readonly Channel _inner = new();
         public IChannel Reverse => _inner.Reverse;
+        private int _readsStarted;
         public CancellationToken ReadToken { get; private set; }
+        public int ReadsStarted => Volatile.Read(ref _readsStarted);
         public ValueTask<ReadResult> ReadAsync(int length, ReadBlockingMode blockingMode = ReadBlockingMode.WaitAll, CancellationToken token = default)
         {
             ReadToken = token;
+            Interlocked.Increment(ref _readsStarted);
             return _inner.ReadAsync(length, blockingMode, token);
         }
         public ValueTask<IOResult> WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken token = default) => _inner.WriteAsync(bytes, token);

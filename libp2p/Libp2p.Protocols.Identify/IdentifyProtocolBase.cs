@@ -14,7 +14,10 @@ using System.Net.Sockets;
 using Nethermind.Libp2p.Core.Discovery;
 using Nethermind.Libp2p.Core.Dto;
 using Nethermind.Libp2p.Core.Exceptions;
+using System.Runtime.CompilerServices;
 using System.Text;
+
+[assembly: InternalsVisibleTo("Libp2p.E2eTests")]
 
 namespace Nethermind.Libp2p.Protocols;
 
@@ -22,6 +25,12 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
 {
     // Match go-libp2p's signed identify message cap and read deadline, for both Identify and Push.
     private const int MaxMessageLength = 8 * 1024;
+    // As go-libp2p does, a sender may spread one identify over several messages, which
+    // the reader merges. An ML-DSA key with its signed peer record does not fit in one.
+    private const int MaxMessages = 10;
+    // The reader accepts fewer than MaxMessages, so this is the most a sender may write.
+    private const int MaxSentMessages = MaxMessages - 1;
+    private static readonly int ProtocolTagSize = CodedOutputStream.ComputeTagSize(Identify.Dto.Identify.ProtocolsFieldNumber);
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(5);
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     // Bound retained metadata independently of the Identify wire message limit.
@@ -40,7 +49,7 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
         ArgumentNullException.ThrowIfNull(context.State.RemotePeerId);
 
         using CancellationTokenSource timeout = new(ReadTimeout, _timeProvider);
-        Identify.Dto.Identify identify = await channel.ReadPrefixedProtobufAsync(Identify.Dto.Identify.Parser, MaxMessageLength, timeout.Token);
+        Identify.Dto.Identify identify = await ReadMessages(channel, timeout.Token);
 
         _logger?.LogInformation("Received peer info: {identify}", identify);
 
@@ -107,6 +116,65 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
             SignedPeerRecord = verifiedPeerRecord ? signedPeerRecord : null,
             PeerRecordSequence = verifiedPeerRecord ? seq : null
         };
+    }
+
+    /// <summary>
+    /// Read every identify message the remote sends before it closes its side, each within
+    /// <see cref="MaxMessageLength"/>, and merge them as protobuf does: later fields replace
+    /// earlier ones and repeated fields add up.
+    /// </summary>
+    /// <remarks>
+    /// A remote that keeps the stream open after a complete message makes this wait until
+    /// the caller's deadline. Returning at the first signed peer record would avoid that,
+    /// but would lose protocol IDs a sender puts in a later message. See the README.
+    /// </remarks>
+    /// <exception cref="InvalidDataException">A message is too long, or there are <see cref="MaxMessages"/> or more.</exception>
+    private static async Task<Identify.Dto.Identify> ReadMessages(IChannel channel, CancellationToken token)
+    {
+        Identify.Dto.Identify merged = new();
+        for (int count = 0; count < MaxMessages; count++)
+        {
+            ulong? length = await ReadLengthOrEnd(channel, isEndAllowed: count > 0, token);
+            if (length is null)
+            {
+                return merged;
+            }
+            if (length > MaxMessageLength)
+            {
+                throw new InvalidDataException($"Incoming protobuf message size {length} exceeds the limit of {MaxMessageLength}");
+            }
+
+            using ReadResult read = await channel.ReadAsync((int)length, token: token);
+            merged.MergeFrom(Identify.Dto.Identify.Parser.ParseFrom(read.OrThrow().Span));
+        }
+        throw new InvalidDataException($"Identify arrived in {MaxMessages} or more messages");
+    }
+
+    /// <summary>The varint length of the next message, or null if the stream ended before its first byte.</summary>
+    private static async Task<ulong?> ReadLengthOrEnd(IChannel channel, bool isEndAllowed, CancellationToken token)
+    {
+        const int MaxVarintBytes = 10;
+        ulong length = 0;
+        for (int i = 0; i < MaxVarintBytes; i++)
+        {
+            using ReadResult read = await channel.ReadAsync(1, token: token);
+            if (i == 0 && isEndAllowed && read.Result == IOResult.Ended)
+            {
+                return null;
+            }
+
+            byte next = read.OrThrow().Span[0];
+            if (i == MaxVarintBytes - 1 && (next & 0x7f) > 1)
+            {
+                break;
+            }
+            length |= ((ulong)next & 0x7f) << (i * 7);
+            if ((next & 0x80) == 0)
+            {
+                return length;
+            }
+        }
+        throw new FormatException("Invalid 7-bit encoding");
     }
 
     /// <remarks>
@@ -188,16 +256,152 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
 
         // Allow remote peers receive routable addresses in both the signed peer record
         Multiaddress[] advertisedAddresses = ExpandWildcardAddresses(context.Peer.ListenAddressesSnapshot).ToArray();
+        ByteString signedPeerRecord = SignPeerRecord(context.Peer.Identity, advertisedAddresses, idVersion);
+        Identify.Dto.Identify[] messages = SplitToFit(BuildIdentity(context, advertisedAddresses, signedPeerRecord));
 
+        // Addresses are in the signed peer record too, which cannot be divided. Leave the
+        // last ones out until each part fits.
+        if (advertisedAddresses.Length > 0 && !AllFit(messages))
+        {
+            advertisedAddresses = advertisedAddresses[..LargestFittingPrefix(context, advertisedAddresses, signedPeerRecord)];
+            signedPeerRecord = SignPeerRecord(context.Peer.Identity, advertisedAddresses, idVersion);
+            messages = SplitToFit(BuildIdentity(context, advertisedAddresses, signedPeerRecord));
+        }
+
+        // The prefix was measured with the length of the first signature. A signature of
+        // variable length (ECDSA) may come out a few bytes longer the second time.
+        while (advertisedAddresses.Length > 0 && !AllFit(messages))
+        {
+            advertisedAddresses = advertisedAddresses[..^1];
+            signedPeerRecord = SignPeerRecord(context.Peer.Identity, advertisedAddresses, idVersion);
+            messages = SplitToFit(BuildIdentity(context, advertisedAddresses, signedPeerRecord));
+        }
+
+        if (messages.Length > MaxSentMessages)
+        {
+            _logger?.LogWarning("Identify needs {count} messages and a reader accepts {max}: the last protocol ids are left out", messages.Length, MaxSentMessages);
+            messages = WithoutLastProtocolMessages(messages, messages.Length - MaxSentMessages);
+        }
+
+        // Nothing is written unless all of it can be read.
+        foreach (Identify.Dto.Identify message in messages)
+        {
+            int size = message.CalculateSize();
+            if (size > MaxMessageLength)
+            {
+                throw new Libp2pException($"Identify message of {size} bytes exceeds the limit of {MaxMessageLength}");
+            }
+        }
+
+        foreach (Identify.Dto.Identify message in messages)
+        {
+            await channel.WriteSizeAndProtobufAsync(message);
+        }
+        _logger?.LogDebug("Sent peer info in {count} message(s) {identify}", messages.Length, messages[0]);
+    }
+
+    /// <summary>
+    /// A message that fits within <see cref="MaxMessageLength"/> goes out whole. Otherwise the
+    /// signed peer record goes in a message of its own after the rest, as go-libp2p sends it,
+    /// and the protocol ids that do not fit in the first message go in messages between the
+    /// two, which hold protocol ids only. The reader adds repeated fields up, so it sees
+    /// one list.
+    /// </summary>
+    private static Identify.Dto.Identify[] SplitToFit(Identify.Dto.Identify identify)
+    {
+        if (identify.CalculateSize() <= MaxMessageLength)
+        {
+            return [identify];
+        }
+
+        Identify.Dto.Identify first = identify.Clone();
+        first.ClearSignedPeerRecord();
+        first.Protocols.Clear();
+
+        List<Identify.Dto.Identify> messages = [first];
+        int size = first.CalculateSize();
+        foreach (string protocol in identify.Protocols)
+        {
+            int entrySize = ProtocolTagSize + CodedOutputStream.ComputeStringSize(protocol);
+            // A protocol id that does not fit starts a new message, the first id too: the
+            // rest of the first message may leave no room for it. `size > 0` keeps an id
+            // too long for any message from leaving an empty message behind it.
+            if (size + entrySize > MaxMessageLength && size > 0)
+            {
+                messages.Add(new Identify.Dto.Identify());
+                size = 0;
+            }
+            messages[^1].Protocols.Add(protocol);
+            size += entrySize;
+        }
+
+        if (identify.HasSignedPeerRecord)
+        {
+            messages.Add(new Identify.Dto.Identify { SignedPeerRecord = identify.SignedPeerRecord });
+        }
+        return [.. messages];
+    }
+
+    /// <summary>Drops the last messages that carry only protocol ids. The signed peer record, if any, stays last.</summary>
+    private static Identify.Dto.Identify[] WithoutLastProtocolMessages(Identify.Dto.Identify[] messages, int count)
+    {
+        int tail = messages[^1].HasSignedPeerRecord ? 1 : 0;
+        return [.. messages[..^(count + tail)], .. messages[^tail..]];
+    }
+
+    /// <summary>Signs the peer record. Each call is one signature, which for ML-DSA is the costly part of a response.</summary>
+    internal virtual ByteString SignPeerRecord(Identity identity, Multiaddress[] advertisedAddresses, ulong idVersion) =>
+        SigningHelper.CreateSignedEnvelope(identity, advertisedAddresses, idVersion);
+
+    private static bool AllFit(Identify.Dto.Identify[] messages) =>
+        messages.All(m => m.CalculateSize() <= MaxMessageLength);
+
+    /// <summary>
+    /// The largest number of leading addresses with which every message fits, found by
+    /// bisection without signing: each candidate is measured with a record that has the
+    /// candidate's addresses and the signature of <paramref name="signedPeerRecord"/>,
+    /// so it is as long as the signed one will be. Zero when no number fits.
+    /// </summary>
+    private int LargestFittingPrefix(ISessionContext context, Multiaddress[] advertisedAddresses, ByteString signedPeerRecord)
+    {
+        SignedEnvelope envelope = SignedEnvelope.Parser.ParseFrom(signedPeerRecord);
+        PeerRecord record = PeerRecord.Parser.ParseFrom(envelope.Payload);
+
+        bool Fits(int count)
+        {
+            PeerRecord shorter = new() { PeerId = record.PeerId, Seq = record.Seq, Addresses = { record.Addresses.Take(count) } };
+            SignedEnvelope sameLength = new(envelope) { Payload = shorter.ToByteString() };
+            return AllFit(SplitToFit(BuildIdentity(context, advertisedAddresses[..count], sameLength.ToByteString())));
+        }
+
+        int fitting = 0;
+        int untried = advertisedAddresses.Length - 1;
+        while (fitting < untried)
+        {
+            int middle = fitting + (untried - fitting + 1) / 2;
+            if (Fits(middle))
+            {
+                fitting = middle;
+            }
+            else
+            {
+                untried = middle - 1;
+            }
+        }
+        return fitting;
+    }
+
+    private Identify.Dto.Identify BuildIdentity(ISessionContext context, Multiaddress[] advertisedAddresses, ByteString signedPeerRecord)
+    {
         Identify.Dto.Identify identify = new()
         {
             ProtocolVersion = _settings.ProtocolVersion,
             AgentVersion = _settings.AgentVersion,
             PublicKey = context.Peer.Identity.PublicKey.ToByteString(),
             ListenAddrs = { },
-            ObservedAddr = ByteString.CopyFrom(GetObservedAddress(context.State.RemoteAddress).ToBytes()),
-            Protocols = { _protocolStackSettings.Protocols.Keys.Where(r => r.IsExposed && r.Protocol is ISessionListenerProtocol).Select(r => r.Id).Distinct() },
-            SignedPeerRecord = SigningHelper.CreateSignedEnvelope(context.Peer.Identity, advertisedAddresses, idVersion),
+            ObservedAddr = ByteString.CopyFrom(GetObservedAddress(context.State.RemoteAddress!).ToBytes()),
+            Protocols = { _protocolStackSettings.Protocols!.Keys.Where(r => r.IsExposed && r.Protocol is ISessionListenerProtocol).Select(r => r.Id).Distinct() },
+            SignedPeerRecord = signedPeerRecord,
         };
 
         // Keep LAN addresses in ListenAddrs. Exclude loopback and unspecified addresses.
@@ -207,9 +411,7 @@ public abstract class IdentifyProtocolBase(IProtocolStackSettings protocolStackS
             .ToArray();
 
         identify.ListenAddrs.AddRange(endpoints);
-
-        await channel.WriteSizeAndProtobufAsync(identify);
-        _logger?.LogDebug("Sent peer info {identify}", identify);
+        return identify;
     }
 
     /// <summary>Whether an advertised address belongs in <c>ListenAddrs</c>.</summary>
