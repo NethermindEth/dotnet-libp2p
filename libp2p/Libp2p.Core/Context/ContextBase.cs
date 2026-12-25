@@ -21,7 +21,9 @@ public class ContextBase(LocalPeer localPeer, LocalPeer.Session session, Protoco
     public Activity? Activity { get; } = activity;
 
 
-    public IEnumerable<IProtocol> SubProtocols => localPeer.GetProtocolsFor(protocol, isListener);
+    public IEnumerable<IProtocol> SubProtocols => isListener && session.RestrictedProtocols is { } allowed
+        ? localPeer.GetProtocolsFor(protocol, isListener).Where(p => p is not ISessionListenerProtocol || allowed.Contains(p.Id))
+        : localPeer.GetProtocolsFor(protocol, isListener);
 
     public string Id { get; } = session.Id;
 

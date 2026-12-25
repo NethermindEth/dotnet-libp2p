@@ -21,7 +21,11 @@ public class ChannelClosedException : Libp2pException
 {
     public ChannelClosedException() : base("Channel closed") { }
     public ChannelClosedException(IOResult result) : base($"Channel closed. IOResult: {result}") { }
+    protected ChannelClosedException(string message) : base(message) { }
 }
+
+/// <summary>The remote answered "na" when asked for a protocol: it doesn't support it.</summary>
+public class ProtocolNotSupportedException(string protocolId) : ChannelClosedException($"The remote does not support {protocolId}");
 
 public class ChannelAbortedException() : IOException("Channel aborted before all bytes were delivered.");
 

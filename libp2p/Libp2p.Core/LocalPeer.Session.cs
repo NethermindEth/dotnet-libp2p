@@ -376,6 +376,8 @@ public partial class LocalPeer
 
         internal bool IsListenerConnection { get; set; }
         internal bool IsListenerSession { get; set; }
+        // Set for a connection let in by an IRestrictedConnectionAdmission: the only inbound session protocols it serves.
+        internal IReadOnlyCollection<string>? RestrictedProtocols { get; set; }
         internal volatile SessionExistsException? DuplicateSessionFailure;
         internal volatile Session? Replacement;
         internal Session? Replaces;
