@@ -42,7 +42,7 @@
     <PackageVersion Include="OpenTelemetry.Exporter.Console" Version="1.15.3" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.15.3" />
     <PackageVersion Include="SimpleBase" Version="4.0.2" />
-    <PackageVersion Include="SIPSorcery" Version="10.0.14" />
+    <PackageVersion Include="SIPSorcery" Version="10.0.17" />
     <PackageVersion Include="StackExchange.Redis" Version="2.8.16" />
     <PackageVersion Include="System.Formats.Cbor" Version="10.0.16" />
     <PackageVersion Include="System.Runtime.Caching" Version="7.0.0" />
