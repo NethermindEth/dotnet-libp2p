@@ -152,6 +152,27 @@ public class HandshakeFramingTests(bool hybrid)
         }
     }
 
+    /// <remarks>DialAsync and ListenAsync return only when the connection closes, so the key cannot wait for that.</remarks>
+    [TestCase(1)]
+    [TestCase(2)]
+    public async Task ErasesStaticKeyWhileConnectionIsOpen(int message)
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
+        KeyPair? localStatic = null;
+        NoiseProtocol subject = new((initiator, key) => CreateHandshake(hybrid, initiator, localStatic = key), null);
+        using HandshakePeer peer = new(hybrid, message, subject: subject);
+        try
+        {
+            await peer.AuthenticateAsync(deadline.Token);
+            Assert.That(peer.Subject.IsCompleted, Is.False);
+            Assert.Throws<ObjectDisposedException>(() => _ = localStatic!.PrivateKey);
+        }
+        finally
+        {
+            await peer.CloseAsync();
+        }
+    }
+
     [TestCase(1, 0, false)]
     [TestCase(1, 1, false)]
     [TestCase(1, 15, false)]
@@ -321,6 +342,10 @@ public class HandshakeFramingTests(bool hybrid)
         }
     }
 
+    private static HandshakeState CreateHandshake(bool hybrid, bool initiator, KeyPair localStatic) => hybrid
+        ? new HfsHandshakeState(initiator, localStatic)
+        : new Protocol(HandshakePattern.XX, CipherFunction.ChaChaPoly, HashFunction.Sha256).Create(initiator, s: localStatic.PrivateKey);
+
     private sealed class HandshakePeer : IDisposable
     {
         private readonly bool _hybrid;
@@ -335,12 +360,11 @@ public class HandshakeFramingTests(bool hybrid)
         public TaskCompletionSource Upgraded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Subject { get; }
 
-        public HandshakePeer(bool hybrid, int message, CancellationToken connectionToken = default, IChannel? upChannel = null)
+        public HandshakePeer(bool hybrid, int message, CancellationToken connectionToken = default, IChannel? upChannel = null, IConnectionProtocol? subject = null)
         {
             _hybrid = hybrid;
             _message = message;
-            Protocol protocol = new(HandshakePattern.XX, CipherFunction.ChaChaPoly, HashFunction.Sha256);
-            _handshake = hybrid ? new HfsHandshakeState(message != 1, _key) : protocol.Create(message != 1, s: _key.PrivateKey);
+            _handshake = CreateHandshake(hybrid, message != 1, _key);
             Context.Peer.Identity.Returns(TestPeers.Identity(1));
             Context.Token.Returns(connectionToken);
             Context.State.Returns(new State { RemoteAddress = $"/ip4/127.0.0.1/tcp/0/p2p/{TestPeers.PeerId(2)}" });
@@ -349,7 +373,7 @@ public class HandshakeFramingTests(bool hybrid)
                 Upgraded.TrySetResult();
                 return upChannel ?? Up;
             });
-            IConnectionProtocol subject = hybrid ? new NoiseHfsProtocol() : new NoiseProtocol();
+            subject ??= hybrid ? new NoiseHfsProtocol() : new NoiseProtocol();
             Subject = message == 1 ? subject.DialAsync(_down, Context) : subject.ListenAsync(_down, Context);
         }
 

@@ -132,6 +132,7 @@ public class NoiseProtocol : IConnectionProtocol
 
         var msg2 = EncodeHandshakeMessage(handshakeState, payload.ToByteArray());
         using Transport transport = msg2.Transport!;
+        clientStatic.Dispose(); // Not needed again, and this method runs until the connection closes.
         await downChannel.WriteAsync(msg2.Frame, context.Token).OrThrow();
 
         _logger?.LogDebug("Established connection to {peer}", context.State.RemoteAddress);
@@ -171,6 +172,7 @@ public class NoiseProtocol : IConnectionProtocol
         await downChannel.WriteAsync(msg1.Frame, context.Token).OrThrow();
         var msg2 = await ReadHandshakeMessageAsync(downChannel, handshakeState, context.Token);
         using Transport transport = msg2.Transport!;
+        serverStatic.Dispose(); // Not needed again, and this method runs until the connection closes.
         NoiseHandshakePayload? msg2Decoded = NoiseHandshakePayload.Parser.ParseFrom(msg2.Payload.Span);
 
         if (msg2Decoded is null)
