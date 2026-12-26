@@ -102,6 +102,43 @@ public class StackBuilderTests
         }
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void NoiseHfsPrecedesOrReplacesTheOtherSecurityProtocols(bool allowFallback)
+    {
+        using ServiceProvider provider = new ServiceCollection().AddLibp2p(builder => builder.WithNoiseHfs(allowFallback)).BuildServiceProvider();
+        _ = provider.GetRequiredService<IPeerFactory>();
+        IProtocolStackSettings stack = provider.GetRequiredService<IProtocolStackSettings>();
+        FollowStream(stack, stack.TopProtocols!, ["ip-tcp"], allowFallback
+            ? ["/noise-mlkem768-hfs/0.2.0", "/noise", "/tls/1.0.0"]
+            : ["/noise-mlkem768-hfs/0.2.0"]);
+    }
+
+    [Test]
+    public void RequiredNoiseHfsRejectsTransportsAndSettingsThatBypassIt()
+    {
+        using ServiceProvider provider = new ServiceCollection().AddLibp2p<OptionalTransportBuilder>().BuildServiceProvider();
+        OptionalTransportBuilder Builder()
+        {
+            OptionalTransportBuilder builder = new(provider);
+            builder.WithNoiseHfs(allowFallback: false);
+            return builder;
+        }
+
+        OptionalTransportBuilder quic = Builder();
+        quic.WithQuic();
+        OptionalTransportBuilder plaintext = Builder();
+        plaintext.WithPlaintextEnforced();
+        OptionalTransportBuilder webRtc = Builder();
+        webRtc.UseWebRtcDirect = true;
+        ClassicalBuilder classical = new(provider);
+        classical.WithNoiseHfs(allowFallback: false);
+        foreach (Libp2pPeerFactoryBuilder builder in new Libp2pPeerFactoryBuilder[] { quic, plaintext, webRtc, classical })
+        {
+            Assert.Throws<InvalidOperationException>(() => builder.Build());
+        }
+    }
+
     private static ProtocolRef[] Next(IProtocolStackSettings stack, ProtocolRef[] layer, params string[] ids)
     {
         Assert.That(layer.Select(p => p.Id), Is.EqualTo(ids));
@@ -137,6 +174,11 @@ public class StackBuilderTests
         protected override ProtocolRef[] Muxers() => [new(Muxer)];
         protected override ProtocolRef[] Relay() => [Get<RelayStopProtocol>()];
         protected override ProtocolRef[] Pubsub() => [Get<FloodsubProtocol>()];
+    }
+
+    private sealed class ClassicalBuilder(IServiceProvider provider) : Libp2pPeerFactoryBuilder(provider)
+    {
+        protected override ProtocolRef[] Encryption() => [Get<NoiseProtocol>()];
     }
 
     private sealed class OptionalTransportBuilder(IServiceProvider provider) : Libp2pPeerFactoryBuilder(provider)

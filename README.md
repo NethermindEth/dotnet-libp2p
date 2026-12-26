@@ -66,6 +66,7 @@ The target is to provide a performant well-tested implementation of a wide range
 | [multistream-select](./libp2p/Libp2p.Protocols.Multistream/README.md) | /multistream/1.0.0 | ✅ | included |
 | [plaintext](./libp2p/Libp2p.Protocols.Plaintext/README.md) | /plaintext/2.0.0 | ✅ | included |
 | [noise](./libp2p/Libp2p.Protocols.Noise/README.md) | /noise | ✅ | included |
+| [hybrid post-quantum noise](./libp2p/Libp2p.Protocols.Noise/README.md#hybrid-post-quantum-handshake) | /noise-mlkem768-hfs/0.2.0 | 🚧 | included, off by default |
 | [yamux](./libp2p/Libp2p.Protocols.Yamux/README.md) | /yamux/1.0.0 | ✅ | included |
 | [mplex](./libp2p/Libp2p.Protocols.Mplex/README.md) | /mplex/6.7.0 | ✅ | `Nethermind.Libp2p.Protocols.Mplex` |
 | [tls](./libp2p/Libp2p.Protocols.Tls/README.md) | /tls/1.0.0 | ✅ | included |

@@ -15,6 +15,7 @@ namespace Libp2p.E2eTests;
 public class RegisteredSecureTransportTests
 {
     [TestCase("noise")]
+    [TestCase("noise-hfs")]
     [TestCase("tls")]
     [TestCase("quic")]
     public async Task RepeatedMutualAuthenticationSurvivesFailedDialAndKeyCollection(string transport)
@@ -68,6 +69,7 @@ public class RegisteredSecureTransportTests
             services.AddLibp2p(builder =>
             {
                 if (transport == "quic") builder.WithQuic();
+                if (transport == "noise-hfs") builder.WithNoiseHfs(allowFallback: false);
                 return builder.AddProtocol<IncrementNumberTestProtocol>();
             });
         return services.BuildServiceProvider();

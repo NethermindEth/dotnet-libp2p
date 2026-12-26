@@ -8,20 +8,23 @@ using Nethermind.Libp2p.Core;
 using Nethermind.Libp2p.Core.Exceptions;
 using Nethermind.Libp2p.Core.TestsBase;
 using Nethermind.Libp2p.Protocols.Noise.Dto;
+using Nethermind.Libp2p.Protocols.Noise.Hfs;
 using Noise;
 using NSubstitute;
 using NUnit.Framework;
 
 namespace Nethermind.Libp2p.Protocols.Noise.Tests;
 
-public class HandshakeFramingTests
+[TestFixture(false)]
+[TestFixture(true)]
+public class HandshakeFramingTests(bool hybrid)
 {
     [TestCase(1)]
     [TestCase(2)]
     public async Task PublishedHandshakeBytesStayStableAfterUpgrade(int message)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
-        using HandshakePeer peer = new(message);
+        using HandshakePeer peer = new(hybrid, message);
         try
         {
             if (message == 2)
@@ -59,9 +62,10 @@ public class HandshakeFramingTests
     [TestCase(2, 0x8000, true)]
     public async Task AcceptsUnsignedHandshakeLength(int message, int length, bool fragmented)
     {
+        if (hybrid && message == 0) Assert.Ignore("The hybrid's first message has one valid length, covered by NoiseHfsTests.");
         Assert.That(Protocol.MaxMessageLength, Is.EqualTo(ushort.MaxValue), "Every two-byte length fits the dependency's limit.");
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
-        using HandshakePeer peer = new(message);
+        using HandshakePeer peer = new(hybrid, message);
         try
         {
             await peer.PrepareAsync(deadline.Token);
@@ -101,7 +105,7 @@ public class HandshakeFramingTests
     public async Task TruncatedHandshakeDoesNotUpgrade(int message, bool truncatedPrefix)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
-        using HandshakePeer peer = new(message);
+        using HandshakePeer peer = new(hybrid, message);
         try
         {
             await peer.PrepareAsync(deadline.Token);
@@ -128,7 +132,7 @@ public class HandshakeFramingTests
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
         using CancellationTokenSource connection = new();
-        using HandshakePeer peer = new(message, connection.Token);
+        using HandshakePeer peer = new(hybrid, message, connection.Token);
         try
         {
             await peer.PrepareAsync(deadline.Token);
@@ -148,6 +152,27 @@ public class HandshakeFramingTests
         }
     }
 
+    /// <remarks>DialAsync and ListenAsync return only when the connection closes, so the key cannot wait for that.</remarks>
+    [TestCase(1)]
+    [TestCase(2)]
+    public async Task ErasesStaticKeyWhileConnectionIsOpen(int message)
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
+        KeyPair? localStatic = null;
+        NoiseProtocol subject = new((initiator, key) => CreateHandshake(hybrid, initiator, localStatic = key), null);
+        using HandshakePeer peer = new(hybrid, message, subject: subject);
+        try
+        {
+            await peer.AuthenticateAsync(deadline.Token);
+            Assert.That(peer.Subject.IsCompleted, Is.False);
+            Assert.Throws<ObjectDisposedException>(() => _ = localStatic!.PrivateKey);
+        }
+        finally
+        {
+            await peer.CloseAsync();
+        }
+    }
+
     [TestCase(1, 0, false)]
     [TestCase(1, 1, false)]
     [TestCase(1, 15, false)]
@@ -161,7 +186,7 @@ public class HandshakeFramingTests
     public async Task RejectsUndersizedTransportRecordBeforeReadingBody(int message, int length, bool truncated)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
-        using HandshakePeer peer = new(message);
+        using HandshakePeer peer = new(hybrid, message);
         try
         {
             await peer.AuthenticateAsync(deadline.Token);
@@ -186,7 +211,7 @@ public class HandshakeFramingTests
     public async Task PropagatesTransportAuthenticationFailure(int message)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
-        using HandshakePeer peer = new(message);
+        using HandshakePeer peer = new(hybrid, message);
         try
         {
             await peer.AuthenticateAsync(deadline.Token);
@@ -208,7 +233,7 @@ public class HandshakeFramingTests
     public async Task AcceptsEmptyTransportRecordFollowedByData(int message)
     {
         using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(10));
-        using HandshakePeer peer = new(message);
+        using HandshakePeer peer = new(hybrid, message);
         try
         {
             await peer.AuthenticateAsync(deadline.Token);
@@ -246,7 +271,7 @@ public class HandshakeFramingTests
         up.GetAwaiter().Returns(shutdown.Task.GetAwaiter());
         up.CloseAsync().Returns(_ => { shutdown.TrySetResult(); return ValueTask.CompletedTask; });
         up.AbortAsync().Returns(_ => { shutdown.TrySetResult(); return ValueTask.CompletedTask; });
-        using HandshakePeer peer = new(message, upChannel: up);
+        using HandshakePeer peer = new(hybrid, message, upChannel: up);
         try
         {
             await peer.AuthenticateAsync(deadline.Token);
@@ -294,7 +319,7 @@ public class HandshakeFramingTests
         up.GetAwaiter().Returns(shutdown.Task.GetAwaiter());
         up.CloseAsync().Returns(_ => { shutdown.TrySetResult(); return ValueTask.CompletedTask; });
         up.AbortAsync().Returns(_ => { shutdown.TrySetResult(); return ValueTask.CompletedTask; });
-        using HandshakePeer peer = new(message, upChannel: up);
+        using HandshakePeer peer = new(hybrid, message, upChannel: up);
         try
         {
             await peer.AuthenticateAsync(deadline.Token);
@@ -317,8 +342,13 @@ public class HandshakeFramingTests
         }
     }
 
+    private static HandshakeState CreateHandshake(bool hybrid, bool initiator, KeyPair localStatic) => hybrid
+        ? new HfsHandshakeState(initiator, localStatic)
+        : new Protocol(HandshakePattern.XX, CipherFunction.ChaChaPoly, HashFunction.Sha256).Create(initiator, s: localStatic.PrivateKey);
+
     private sealed class HandshakePeer : IDisposable
     {
+        private readonly bool _hybrid;
         private readonly int _message;
         private readonly KeyPair _key = KeyPair.Generate();
         private readonly HandshakeState _handshake;
@@ -330,11 +360,11 @@ public class HandshakeFramingTests
         public TaskCompletionSource Upgraded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public Task Subject { get; }
 
-        public HandshakePeer(int message, CancellationToken connectionToken = default, IChannel? upChannel = null)
+        public HandshakePeer(bool hybrid, int message, CancellationToken connectionToken = default, IChannel? upChannel = null, IConnectionProtocol? subject = null)
         {
+            _hybrid = hybrid;
             _message = message;
-            Protocol protocol = new(HandshakePattern.XX, CipherFunction.ChaChaPoly, HashFunction.Sha256);
-            _handshake = protocol.Create(message != 1, s: _key.PrivateKey);
+            _handshake = CreateHandshake(hybrid, message != 1, _key);
             Context.Peer.Identity.Returns(TestPeers.Identity(1));
             Context.Token.Returns(connectionToken);
             Context.State.Returns(new State { RemoteAddress = $"/ip4/127.0.0.1/tcp/0/p2p/{TestPeers.PeerId(2)}" });
@@ -343,9 +373,8 @@ public class HandshakeFramingTests
                 Upgraded.TrySetResult();
                 return upChannel ?? Up;
             });
-            Subject = message == 1
-                ? new NoiseProtocol().DialAsync(_down, Context)
-                : new NoiseProtocol().ListenAsync(_down, Context);
+            subject ??= hybrid ? new NoiseHfsProtocol() : new NoiseProtocol();
+            Subject = message == 1 ? subject.DialAsync(_down, Context) : subject.ListenAsync(_down, Context);
         }
 
         public async Task PrepareAsync(CancellationToken token)
@@ -372,9 +401,9 @@ public class HandshakeFramingTests
 
         public byte[] Payload(int? wireLength = null)
         {
-            int overhead = _message == 0 ? 32 : _message == 1 ? 96 : 64;
+            int overhead = _message == 0 ? 32 : _message == 1 ? (_hybrid ? 1200 : 96) : 64;
             if (_message == 0 && _transport is null && wireLength.HasValue)
-                return new byte[wireLength.Value - overhead];
+                return _hybrid ? [] : new byte[wireLength.Value - overhead];
             NoiseHandshakePayload payload = new()
             {
                 IdentityKey = TestPeers.Identity(2).PublicKey.ToByteString(),
