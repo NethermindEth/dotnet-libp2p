@@ -49,18 +49,30 @@ public interface IWriter
     ValueTask<IOResult> WriteAsync(PooledBuffer.Slice slice, CancellationToken token = default)
         => WriteAsync(slice.ReadOnlyMemory.ToArray(), token);
 
+    /// <summary>Writes a UTF-8 line terminated by a newline.</summary>
+    /// <param name="str">The text to write.</param>
+    /// <param name="prependedWithSize">Whether to prefix the line with its byte length, including the newline, as a varint.</param>
     ValueTask<IOResult> WriteLineAsync(string str, bool prependedWithSize = true)
-        => WriteLineAsync(str, CancellationToken.None);
+        => prependedWithSize
+            ? WriteLineAsync(str, CancellationToken.None)
+            : WriteAsync(EncodeLine(str, prependedWithSize: false));
 
     ValueTask<IOResult> WriteLineAsync(string str, CancellationToken token)
+        => WriteAsync(EncodeLine(str, prependedWithSize: true), token);
+
+    private static byte[] EncodeLine(string str, bool prependedWithSize)
     {
         int len = Encoding.UTF8.GetByteCount(str) + 1;
-        byte[] buf = new byte[VarInt.GetSizeInBytes(len) + len];
+        int prefixLength = prependedWithSize ? VarInt.GetSizeInBytes(len) : 0;
+        byte[] buf = new byte[prefixLength + len];
         int offset = 0;
-        VarInt.Encode(len, buf, ref offset);
+        if (prependedWithSize)
+        {
+            VarInt.Encode(len, buf, ref offset);
+        }
         Encoding.UTF8.GetBytes(str, 0, str.Length, buf, offset);
         buf[^1] = 0x0a;
-        return WriteAsync(buf, token);
+        return buf;
     }
 
     ValueTask<IOResult> WriteVarintAsync(int val)

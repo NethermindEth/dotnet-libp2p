@@ -93,6 +93,20 @@ public class ChannelTests
         Assert.That(await write, Is.EqualTo(IOResult.Ok));
     }
 
+    [TestCase("é", true, new byte[] { 0x03, 0xc3, 0xa9, 0x0a })]
+    [TestCase("é", false, new byte[] { 0xc3, 0xa9, 0x0a })]
+    [TestCase("", false, new byte[] { 0x0a })]
+    public async Task WriteLineAsync_HonorsSizePrefix(string line, bool prependedWithSize, byte[] expected)
+    {
+        Channel channel = new();
+        Task<IOResult> write = channel.Reverse.WriteLineAsync(line, prependedWithSize).AsTask();
+
+        using ReadResult read = await channel.ReadAsync(0, ReadBlockingMode.WaitAny).AsTask().WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.That(await write, Is.EqualTo(IOResult.Ok));
+        Assert.That(read.Data.ToArray(), Is.EqualTo(expected));
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public async Task EmptyPrefixedProtobuf_ReadsBodyAfterCleanEofOrClose(bool close)
