@@ -14,6 +14,7 @@ using ECPoint = Org.BouncyCastle.Math.EC.ECPoint;
 using Org.BouncyCastle.Crypto;
 using Org.BouncyCastle.Crypto.EC;
 using Org.BouncyCastle.Crypto.Generators;
+using Org.BouncyCastle.Crypto.Signers;
 
 namespace Nethermind.Libp2p.Core;
 
@@ -273,8 +274,7 @@ public class Identity
             case KeyType.Secp256K1:
                 {
                     X9ECParameters curve = CustomNamedCurves.GetByName("secp256k1");
-                    ISigner signer = SignerUtilities.GetSigner("SHA-256withECDSA");
-
+                    ECDsaSigner signer = new();
                     ECPrivateKeyParameters privateKeyParams = new(
                         "ECDSA",
                         new BigInteger(1, PrivateKey.Data.ToArray()),
@@ -282,8 +282,10 @@ public class Identity
                         );
 
                     signer.Init(true, privateKeyParams);
-                    signer.BlockUpdate(message, 0, message.Length);
-                    return signer.GenerateSignature();
+                    BigInteger[] signature = signer.GenerateSignature(SHA256.HashData(message));
+                    // Some libp2p peers reject high-S signatures even when the DER encoding is valid.
+                    BigInteger s = signature[1];
+                    return StandardDsaEncoding.Instance.Encode(curve.N, signature[0], s.Min(curve.N.Subtract(s)));
                 }
             case KeyType.Pkix:
                 return MLDsaKeys.Sign(PrivateKey.Data.Span, message);
