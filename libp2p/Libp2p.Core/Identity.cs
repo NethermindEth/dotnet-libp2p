@@ -283,9 +283,12 @@ public class Identity
 
                     signer.Init(true, privateKeyParams);
                     BigInteger[] signature = signer.GenerateSignature(SHA256.HashData(message));
-                    // Some libp2p peers reject high-S signatures even when the DER encoding is valid.
+                    BigInteger r = signature[0];
                     BigInteger s = signature[1];
-                    return StandardDsaEncoding.Instance.Encode(curve.N, signature[0], s.Min(curve.N.Subtract(s)));
+
+                    // Some libp2p peers reject high-S signatures even when the DER encoding is valid.
+                    BigInteger lowS = s.Min(curve.N.Subtract(s));
+                    return StandardDsaEncoding.Instance.Encode(curve.N, r, lowS);
                 }
             case KeyType.Pkix:
                 return MLDsaKeys.Sign(PrivateKey.Data.Span, message);
