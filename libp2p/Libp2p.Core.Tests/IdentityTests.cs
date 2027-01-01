@@ -3,6 +3,9 @@
 
 using Google.Protobuf;
 using Nethermind.Libp2p.Core.Dto;
+using Org.BouncyCastle.Crypto.EC;
+using Org.BouncyCastle.Crypto.Signers;
+using Org.BouncyCastle.Math;
 using System.Runtime;
 
 namespace Nethermind.Libp2p.Core.Tests;
@@ -186,13 +189,18 @@ public class IdentityTests
     }
 
     [Test]
-    public void Test_GeneratedSecp256K1KeysAlwaysSign()
+    public void Test_GeneratedSecp256K1KeysAlwaysProduceValidLowSSignatures()
     {
         byte[] message = [1, 2, 3];
+        BigInteger order = CustomNamedCurves.GetByName("secp256k1").N;
+        BigInteger halfOrder = order.ShiftRight(1);
         for (int i = 0; i < 1000; i++)
         {
             Identity id = new(keyType: KeyType.Secp256K1);
-            Assert.That(id.VerifySignature(message, id.Sign(message)), Is.True, $"Generated key {i}");
+            byte[] signature = id.Sign(message);
+            Assert.That(id.VerifySignature(message, signature), Is.True, $"Generated key {i}");
+            BigInteger s = StandardDsaEncoding.Instance.Decode(order, signature)[1];
+            Assert.That(s, Is.LessThanOrEqualTo(halfOrder), $"Generated key {i}");
         }
     }
 
