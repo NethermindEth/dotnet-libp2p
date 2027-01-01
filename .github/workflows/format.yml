@@ -24,6 +24,6 @@ jobs:
         run: dotnet format whitespace . --folder --verify-no-changes
 
       - name: Check spelling
-        uses: streetsidesoftware/cspell-action@v9
+        uses: streetsidesoftware/cspell-action@v10
         with:
           config: ./cspell.json
