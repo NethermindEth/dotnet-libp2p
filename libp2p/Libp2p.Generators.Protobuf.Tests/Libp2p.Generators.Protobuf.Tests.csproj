@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <EnableNUnitRunner>true</EnableNUnitRunner>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Nethermind.$(MSBuildProjectName)</RootNamespace>
+    <AssemblyName>Nethermind.$(MSBuildProjectName)</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Google.Protobuf" />
+    <PackageReference Include="NUnit" />
+    <PackageReference Include="NUnit3TestAdapter" />
+    <PackageReference Include="NUnit.Analyzers" PrivateAssets="all" />
+    <Using Include="NUnit.Framework" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Libp2p.Generators.Protobuf/Libp2p.Generators.Protobuf.csproj" />
+    <AssemblyMetadata Include="ProtocPath" Value="$(Libp2pProtocPath)" />
+    <AssemblyMetadata Include="GeneratorProject" Value="$(MSBuildProjectDirectory)/../Libp2p.Generators.Protobuf" />
+    <AssemblyMetadata Include="PackageRoot" Value="$(NuGetPackageRoot)" />
+    <AssemblyMetadata Include="ProtobufVersion" Value="$(ProtobufVersion)" />
+  </ItemGroup>
+
+</Project>
