@@ -21,6 +21,10 @@ with an independent Noise handshake state and the production `Channel`:
   a remote identity or upgrading. These failures use the routine-failure logging
   classification.
 
+The same tests also run over the hybrid post-quantum handshake. There the peer uses the handshake state under test,
+so the shared vectors in `NoiseHfsTests` provide the independent check, and the first message has a single valid
+length of 1216 bytes.
+
 Writes use checked unsigned conversions. The responder reserves two additional
 bytes for its framing prefix. The incoming-frame regressions do not exercise
 the responder's output-buffer capacity boundary.
